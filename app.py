@@ -40,7 +40,7 @@ with tab_login:
         st.link_button("Fyers par login karein", fyers.login_url())
 
     manual = st.text_input("Ya auth_code yahan paste karein")
-    if st.button("Fyers token banao") and manual:
+    if st.button("Fyers connect karein") and manual:
         try:
             fyers.exchange_auth_code(manual.strip())
             st.success("Fyers connect ho gaya")
