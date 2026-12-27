@@ -89,3 +89,86 @@ def hh_hl_pullback(df: pd.DataFrame) -> int:
         return -1
 
     return 0
+    def _smc_state(df: pd.DataFrame, k: int = 3, zone_life: int = 50):
+    h, l, o, c = df.high.values, df.low.values, df.open.values, df.close.values
+    n = len(df)
+    trend = 0
+    sh = sl = None                     # confirmed swing high / low: (bar, price)
+    ev = {}                            # event naam -> bar index
+    bull, bear = [], []                # zones: (low, high, created_bar)
+
+    for t in range(2 * k, n):
+        p = t - k                      # ye pivot ab confirm hua
+        if h[p] == h[p - k:p + k + 1].max():
+            sh = (p, h[p])
+        if l[p] == l[p - k:p + k + 1].min():
+            sl = (p, l[p])
+
+        # Liquidity sweep
+        if sl and l[t] < sl[1] and c[t] > sl[1]:
+            ev["sweep_bull"] = t
+            sl = None
+        if sh and h[t] > sh[1] and c[t] < sh[1]:
+            ev["sweep_bear"] = t
+            sh = None
+
+        # BOS / CHoCH + order block
+        if sh and c[t] > sh[1]:
+            trend = 1
+            ev["bull_break"] = t
+            for j in range(t - 1, sh[0] - 1, -1):
+                if c[j] < o[j]:
+                    bull.append((l[j], h[j], t))
+                    break
+            sh = None
+        if sl and c[t] < sl[1]:
+            trend = -1
+            ev["bear_break"] = t
+            for j in range(t - 1, sl[0] - 1, -1):
+                if c[j] > o[j]:
+                    bear.append((l[j], h[j], t))
+                    break
+            sl = None
+
+        # Fair value gap
+        if t >= 2:
+            if l[t] > h[t - 2] and c[t - 1] > o[t - 1]:
+                bull.append((h[t - 2], l[t], t))
+            if h[t] < l[t - 2] and c[t - 1] < o[t - 1]:
+                bear.append((h[t], l[t - 2], t))
+
+        # Purani zones hatao, aur jo price ne tod di ho
+        bull = [z for z in bull if t - z[2] <= zone_life and c[t] >= z[0]]
+        bear = [z for z in bear if t - z[2] <= zone_life and c[t] <= z[1]]
+
+    return trend, ev, bull, bear
+
+
+@strategy("smc_combo")
+def smc_combo(df: pd.DataFrame) -> int:
+    df = df.tail(300).reset_index(drop=True)
+    if len(df) < 30:
+        return 0
+
+    trend, ev, bull, bear = _smc_state(df)
+    t = len(df) - 1
+    o = df.open.iloc[-1]
+    l = df.low.iloc[-1]
+    h = df.high.iloc[-1]
+    c = df.close.iloc[-1]
+
+    def recent(name):
+        return ev.get(name, -999) >= t - 20
+
+    bull_touch = any(l <= zh and c >= zl for zl, zh, _ in bull)
+    bear_touch = any(h >= zl and c <= zh for zl, zh, _ in bear)
+
+    # Long: uptrend, haal mein bullish sweep ya BOS, price bullish zone mein wapas aaye, bullish candle
+    if trend == 1 and (recent("sweep_bull") or recent("bull_break")) and bull_touch and c > o:
+        return 1
+
+    # Short: downtrend, bearish sweep ya BOS, price bearish zone mein wapas aaye, bearish candle
+    if trend == -1 and (recent("sweep_bear") or recent("bear_break")) and bear_touch and c < o:
+        return -1
+
+    return 0
