@@ -6,28 +6,82 @@ from ginger import fyers, levels, options, setup as trade_setup, state
 from ginger.config import COST_PER_ORDER, FLIP_CLOSES, IST, MARKETS, MAX_OPEN_TRADES, secret
 from ginger.data import fetch_candles
 
+# Timeframe ke hisaab se kitne din ka data lana hai (EMA50 + ADX14 ke liye)
+TIMEFRAME_DAYS = {
+    "5": 5,
+    "15": 10,
+    "30": 15,
+}
+
 
 def session_open(market: str, now: datetime) -> bool:
     return now.time() < MARKETS[market]["session_end"]
 
 
-def _candles(market: str):
+def _candles(market: str, timeframe: str = "5"):
     """NIFTY candles Fyers index symbol se lao; baaki markets purane feed par."""
+    tf = str(timeframe).replace("min", "").strip()
+    days = TIMEFRAME_DAYS.get(tf, 5)
+
     if market == "NIFTY":
         symbol = MARKETS[market].get("spot_symbol") or "NSE:NIFTY50-INDEX"
         try:
-            return fyers.fetch_crude_candles(symbol, days=5, resolution="5")
+            return fyers.fetch_crude_candles(symbol, days=days, resolution=tf)
         except Exception:
             if symbol != "NSE:NIFTY50-INDEX":
-                return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=5, resolution="5")
+                return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=days, resolution=tf)
             raise
-    return fetch_candles(market)
+
+    # Crude Oil MCX (Twelve Data) — agar fetch_candles timeframe accept karta hai to pass karo
+    try:
+        return fetch_candles(market, timeframe=f"{tf}min")
+    except TypeError:
+        return fetch_candles(market)
 
 
-def peek(market: str) -> dict:
-    """UI ke liye: sirf signal dekho, koi trade mat kholo."""
-    df = _candles(market)
-    return {"spot": float(df["close"].iloc[-1]), "setup": trade_setup.setup(df)}
+def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | None:
+    """Signal page ke liye strike/option premium (LTP, SL, Target) preview."""
+    opt = "CE" if signal == "BUY" else ("PE" if signal == "SELL" else "CE")
+    try:
+        leg = options.pick_leg(
+            spot,
+            opt,
+            choice=secret("NIFTY_STRIKE", "ATM"),
+            today=now.date(),
+            expiry_override=secret("NIFTY_EXPIRY"),
+        )
+        ltp = fyers.ltp(leg["symbol"])
+        lv = levels.option_levels(ltp) if signal != "HOLD" else None
+        return {
+            "symbol": leg["symbol"],
+            "strike": leg.get("strike"),
+            "option_type": opt,
+            "ltp": ltp,
+            "sl": lv["sl"] if lv else None,
+            "target": lv["target"] if lv else None,
+            "risk": lv["risk"] if lv else None,
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def peek(market: str, timeframe: str = "5") -> dict:
+    """UI ke liye: sirf signal dekho, koi trade mat kholo.
+    NIFTY ke liye strike/option premium levels bhi attach karta hai."""
+    now = datetime.now(IST)
+    df = _candles(market, timeframe=timeframe)
+    spot = float(df["close"].iloc[-1])
+    s = trade_setup.setup(df)
+
+    out = {
+        "market": market,
+        "spot": spot,
+        "setup": s,
+        "timeframe": f"{str(timeframe).replace('min', '').strip()} min",
+    }
+    if market == "NIFTY":
+        out["option"] = _nifty_option_preview(spot, s["signal"], now)
+    return out
 
 
 def _current_price(market: str, trade: dict, spot: float | None) -> float | None:
@@ -114,7 +168,7 @@ def _maybe_open(market: str, s: dict, spot: float, now: datetime) -> None:
     })
 
 
-def step(market: str) -> dict:
+def step(market: str, timeframe: str = "5") -> dict:
     now = datetime.now(IST)
 
     if not session_open(market, now):
@@ -122,7 +176,7 @@ def step(market: str) -> dict:
             _close_all(market, now, "Session end")
         return {"market": market, "status": "session_closed"}
 
-    df = _candles(market)
+    df = _candles(market, timeframe=timeframe)
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
