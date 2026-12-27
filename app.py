@@ -11,6 +11,8 @@ st.caption("Trades background monitor (monitor.py) chalata hai. Ye page sirf dik
 state.init_db()
 
 MARKET_LABELS = {"NIFTY": "Nifty (options)", "CRUDEOIL": "Crude Oil MCX (spot)"}
+TIMEFRAMES = [("5 min", "5"), ("15 min", "15"), ("30 min", "30")]
+TREND_LABELS = {1: "Up", -1: "Down", 0: "Sideways"}
 
 tab_signal, tab_login, tab_stocks = st.tabs(["Signal", "Login", "Stocks"])
 
@@ -45,7 +47,18 @@ with tab_login:
             st.error(str(e))
 
     st.caption("Fyers status: " + ("connected (aaj ke liye)" if fyers.is_logged_in() else "not connected"))
+
+
 # ---------- SIGNAL ----------
+def _fmt_num(val, decimals: int = 2) -> str:
+    if val is None:
+        return "—"
+    try:
+        return f"{float(val):.{decimals}f}"
+    except Exception:
+        return str(val)
+
+
 def trades_view(market: str) -> None:
     trades = state.trades_for_day(market, datetime.now(IST).date())
     if not trades:
@@ -62,9 +75,10 @@ def trades_view(market: str) -> None:
             open_gross += levels.trade_pnl(
                 t["position"], t["entry_price"], t["last_price"], t["lot_size"], t["lots"], 0
             )["gross"]
+        entry_time = str(t.get("entry_time") or "")
         rows.append({
             "ID": t["id"],
-            "Time": t["entry_time"][11:19],
+            "Created At": entry_time.replace("T", " ")[:19] if entry_time else "—",
             "Signal": t["signal"],
             "Symbol": t["symbol"],
             "Entry": round(t["entry_price"], 2),
@@ -82,8 +96,39 @@ def trades_view(market: str) -> None:
     c1.metric("Closed net P&L", f"₹{closed_net:,.0f}")
     c2.metric("Open P&L (gross)", f"₹{open_gross:,.0f}")
     c3.metric("Open trades", sum(1 for t in trades if t["status"] == "open"))
-    st.dataframe(rows, hide_index=True)
+    st.dataframe(rows, hide_index=True, use_container_width=True)
     st.caption(f"Costs estimate: ₹{COST_PER_ORDER:.0f} per order")
+
+
+def _render_vertical_card(market: str, tf_label: str, v: dict) -> None:
+    s = v["setup"]
+    sig = s["signal"]
+    trend_txt = TREND_LABELS.get(s["trend"], str(s["trend"]))
+    candle_txt = str(s.get("signal_candle") or "—").replace("T", " ")[:19]
+
+    with st.container(border=True):
+        st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
+        st.write(f"**Spot Ref:** {_fmt_num(v.get('spot'))}")
+        st.write(f"**Trend:** {trend_txt}")
+
+        if market == "NIFTY":
+            opt = v.get("option") or {}
+            if opt.get("error"):
+                st.caption(f"Option info: {opt['error']}")
+            else:
+                strike = opt.get("strike")
+                opt_type = opt.get("option_type", "")
+                strike_label = f"{strike} {opt_type}".strip() if strike is not None else (opt_type or "—")
+                st.write(f"**Strike:** {strike_label}")
+                st.write(f"**Symbol:** {opt.get('symbol') or '—'}")
+                st.write(f"**Option LTP:** {_fmt_num(opt.get('ltp'))}")
+                st.write(f"**Option SL:** {_fmt_num(opt.get('sl'))}")
+                st.write(f"**Option Target:** {_fmt_num(opt.get('target'))}")
+        else:
+            st.write(f"**SL:** {_fmt_num(s.get('sl'))}")
+            st.write(f"**Target:** {_fmt_num(s.get('target'))}")
+
+        st.caption(f"Timeframe: {tf_label} | Candle: {candle_txt}")
 
 
 @st.fragment(run_every=30)
@@ -94,17 +139,16 @@ def live(market: str) -> None:
     if market == "NIFTY" and not fyers.is_logged_in():
         st.warning("Nifty premium ke liye pehle Fyers login karein (Login tab).")
         return
-    try:
-        v = signal_engine.peek(market)
-    except Exception as e:
-        st.error(str(e))
-        return
 
-    s = v["setup"]
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Spot", f"{v['spot']:.2f}")
-    c2.metric("Signal", s["signal"])
-    c3.metric("Trend", {1: "Up", -1: "Down", 0: "Sideways"}[s["trend"]])
+    for tf_label, tf_val in TIMEFRAMES:
+        st.subheader(f"Time Frame {tf_label} Signal")
+        try:
+            v = signal_engine.peek(market, timeframe=tf_val)
+            _render_vertical_card(market, tf_label, v)
+        except Exception as e:
+            st.error(f"{tf_label}: {e}")
+
+    st.divider()
     trades_view(market)
     st.caption("Har 30 second mein refresh. Trades background monitor kholta aur band karta hai.")
 
