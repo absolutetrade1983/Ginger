@@ -12,10 +12,15 @@ def session_open(market: str, now: datetime) -> bool:
 
 
 def _candles(market: str):
-    """NIFTY candles Fyers se lao; baaki markets purane feed par."""
+    """NIFTY candles Fyers index symbol se lao; baaki markets purane feed par."""
     if market == "NIFTY":
-        symbol = MARKETS[market].get("symbol", "NSE:NIFTY50-INDEX")
-        return fyers.fetch_crude_candles(symbol, days=5, resolution="5")
+        symbol = MARKETS[market].get("spot_symbol") or "NSE:NIFTY50-INDEX"
+        try:
+            return fyers.fetch_crude_candles(symbol, days=5, resolution="5")
+        except Exception:
+            if symbol != "NSE:NIFTY50-INDEX":
+                return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=5, resolution="5")
+            raise
     return fetch_candles(market)
 
 
@@ -83,62 +88,4 @@ def _maybe_open(market: str, s: dict, spot: float, now: datetime) -> None:
 
     inst = _instrument(market, s["signal"], spot, now)
     if market == "NIFTY":
-        lv = levels.option_levels(inst["entry"])
-    else:
-        lv = levels.spot_levels(inst["position"], inst["entry"], s["sl"])
-    if not lv:
-        return
-
-    m = MARKETS[market]
-    state.add_trade({
-        "market": market,
-        "signal": s["signal"],
-        "position": inst["position"],
-        "symbol": inst["symbol"],
-        "lot_size": m["lot_size"],
-        "lots": m["lots"],
-        "entry_price": inst["entry"],
-        "entry_time": now.isoformat(),
-        "sl": lv["sl"],
-        "target": lv["target"],
-        "risk": lv["risk"],
-        "signal_candle": s["signal_candle"],
-        "status": "open",
-        "last_price": inst["entry"],
-        "last_checked": now.isoformat(),
-    })
-
-
-def step(market: str) -> dict:
-    now = datetime.now(IST)
-
-    if not session_open(market, now):
-        if state.open_trades(market):
-            _close_all(market, now, "Session end")
-        return {"market": market, "status": "session_closed"}
-
-    df = _candles(market)
-    spot = float(df["close"].iloc[-1])
-    s = trade_setup.setup(df)
-
-    # 1) Khule trades ka SL / target check
-    for t in state.open_trades(market):
-        price = _current_price(market, t, spot)
-        if price is None:
-            continue
-        state.touch(t["id"], price, now.isoformat())
-        reason = levels.hit(t["position"], t["sl"], t["target"], price)
-        if reason:
-            _close(t, price, reason, now)
-
-    # 2) Naya signal
-    if s["signal"] != "HOLD":
-        _maybe_open(market, s, spot, now)
-
-    return {
-        "market": market,
-        "status": "active",
-        "signal": s["signal"],
-        "spot": spot,
-        "open": len(state.open_trades(market)),
-    }
+        lv = levels.option_levels(inst["entry
