@@ -52,3 +52,40 @@ def orb(df: pd.DataFrame) -> int:
     if last < rng.low.min():
         return -1
     return 0
+    def _pivots(df: pd.DataFrame, k: int = 3):
+    """Swing high/low. Sirf wahi pivot jo k candles baad confirm ho chuka ho."""
+    highs = df.high.values
+    lows = df.low.values
+    ph, pl = [], []
+    for i in range(k, len(df) - k):
+        if highs[i] == highs[i - k:i + k + 1].max():
+            ph.append(highs[i])
+        if lows[i] == lows[i - k:i + k + 1].min():
+            pl.append(lows[i])
+    return ph, pl
+
+
+@strategy("hh_hl_pullback")
+def hh_hl_pullback(df: pd.DataFrame) -> int:
+    df = df.tail(80).reset_index(drop=True)
+    if len(df) < 30:
+        return 0
+
+    ph, pl = _pivots(df, k=3)
+    if len(ph) < 2 or len(pl) < 2:
+        return 0
+
+    h1, h2 = ph[-2], ph[-1]   # pichla aur latest swing high
+    l1, l2 = pl[-2], pl[-1]   # pichla aur latest swing low
+    last = df.iloc[-1]
+    tol = 0.001 * last.close  # 0.1% ka tolerance
+
+    # Uptrend (HH + HL): price HL ke paas aaye aur bullish candle bane
+    if h2 > h1 and l2 > l1 and abs(last.low - l2) <= tol and last.close > last.open:
+        return 1
+
+    # Downtrend (LH + LL): price LH ke paas aaye aur bearish candle bane
+    if h2 < h1 and l2 < l1 and abs(last.high - h2) <= tol and last.close < last.open:
+        return -1
+
+    return 0
