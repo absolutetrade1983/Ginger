@@ -24,7 +24,7 @@ def _session() -> SessionModel:
         redirect_uri=secret("FYERS_REDIRECT_URI"),
         response_type="code",
         state="ginger",
-        secret_key=secret("FYERS_SECRET_KEY"),
+                secret_key=secret("FYERS_SECRET_ID"),
         grant_type="authorization_code",
     )
 
