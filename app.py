@@ -36,9 +36,6 @@ with tab_login:
         except Exception as e:
             st.error(str(e))
 
-    if st.button("Fyers login link banao"):
-        st.link_button("Fyers par login karein", fyers.login_url())
-
     manual = st.text_input("Ya auth_code yahan paste karein")
     if st.button("Fyers connect karein") and manual:
         try:
@@ -48,8 +45,6 @@ with tab_login:
             st.error(str(e))
 
     st.caption("Fyers status: " + ("connected (aaj ke liye)" if fyers.is_logged_in() else "not connected"))
-
-
 # ---------- SIGNAL ----------
 def trades_view(market: str) -> None:
     trades = state.trades_for_day(market, datetime.now(IST).date())
