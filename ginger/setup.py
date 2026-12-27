@@ -1,7 +1,7 @@
 """
 Trading setup: trend filter (EMA 20/50 + ADX 14 + VWAP) + momentum guard (RSI 14)
 + volatility/volume sanity (ATR 14 + optional volume) + price action trigger
-(engulfing / pin bar / inside-breakout safe checks).
+(engulfing / pin bar).
 
 Candles: closed candle = iloc[-2] (forming candle iloc[-1] ko sirf reference ke liye dekhte hain).
 SL: signal candle ka low (BUY) / high (SELL), ATR bounds ke saath. Target: 1:2 RR.
