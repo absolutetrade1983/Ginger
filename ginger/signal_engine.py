@@ -11,9 +11,23 @@ def session_open(market: str, now: datetime) -> bool:
     return now.time() < MARKETS[market]["session_end"]
 
 
+def _candles(market: str):
+    """NIFTY candles Fyers se lao; baaki markets (jaise Crude Oil MCX) purane feed par."""
+    if market == "NIFTY":
+        symbol = MARKETS[market].get("symbol", "NSE:NIFTY50-INDEX")
+        for fn_name in ("history_df", "candles_df", "get_candles"):
+            fn = getattr(fyers, fn_name, None)
+            if callable(fn):
+                return fn(symbol)
+        raise RuntimeError(
+            "ginger/fyers.py mein historical candles helper (history_df/candles_df/get_candles) nahi mila."
+        )
+    return fetch_candles(market)
+
+
 def peek(market: str) -> dict:
     """UI ke liye: sirf signal dekho, koi trade mat kholo."""
-    df = fetch_candles(market)
+    df = _candles(market)
     return {"spot": float(df["close"].iloc[-1]), "setup": trade_setup.setup(df)}
 
 
@@ -37,7 +51,7 @@ def _close(trade: dict, price: float, reason: str, now: datetime) -> None:
 def _close_all(market: str, now: datetime, reason: str) -> None:
     spot = None
     try:
-        spot = float(fetch_candles(market)["close"].iloc[-1])
+        spot = float(_candles(market)["close"].iloc[-1])
     except Exception:
         pass
     for t in state.open_trades(market):
@@ -109,7 +123,7 @@ def step(market: str) -> dict:
             _close_all(market, now, "Session end")
         return {"market": market, "status": "session_closed"}
 
-    df = fetch_candles(market)
+    df = _candles(market)
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
