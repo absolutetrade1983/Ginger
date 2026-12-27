@@ -12,16 +12,10 @@ def session_open(market: str, now: datetime) -> bool:
 
 
 def _candles(market: str):
-    """NIFTY candles Fyers se lao; baaki markets (jaise Crude Oil MCX) purane feed par."""
+    """NIFTY candles Fyers se lao; baaki markets purane feed par."""
     if market == "NIFTY":
         symbol = MARKETS[market].get("symbol", "NSE:NIFTY50-INDEX")
-        for fn_name in ("history_df", "candles_df", "get_candles"):
-            fn = getattr(fyers, fn_name, None)
-            if callable(fn):
-                return fn(symbol)
-        raise RuntimeError(
-            "ginger/fyers.py mein historical candles helper (history_df/candles_df/get_candles) nahi mila."
-        )
+        return fyers.fetch_crude_candles(symbol, days=5, resolution="5")
     return fetch_candles(market)
 
 
