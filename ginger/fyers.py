@@ -113,6 +113,51 @@ def ltp(symbol: str) -> float:
     return float(v["lp"])
 
 
+def _oi_from_optionchain(client, underlying: str = "NSE:NIFTY50-INDEX") -> dict | None:
+    if not hasattr(client, "optionchain"):
+        return None
+    try:
+        resp = client.optionchain(data={"symbol": underlying, "strikecount": 6})
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            return None
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        options_list = data.get("optionsChain") or []
+        ce_oi = 0.0
+        pe_oi = 0.0
+        found = False
+        for row in options_list:
+            if not isinstance(row, dict):
+                continue
+            opt_type = str(row.get("option_type") or "").upper()
+            oi_val = row.get("oi")
+            if oi_val is not None:
+                found = True
+            oi = float(oi_val or 0.0)
+            if opt_type == "CE":
+                ce_oi += oi
+            elif opt_type == "PE":
+                pe_oi += oi
+        if not found and ce_oi == 0.0 and pe_oi == 0.0:
+            return None
+        pcr = (pe_oi / ce_oi) if ce_oi > 0 else None
+        if pcr is not None and pcr >= 1.1:
+            bias = "BULLISH"
+        elif pcr is not None and pcr <= 0.85:
+            bias = "BEARISH"
+        else:
+            bias = "NEUTRAL"
+        return {
+            "available": True,
+            "total_ce_oi": ce_oi,
+            "total_pe_oi": pe_oi,
+            "pcr": pcr,
+            "bias": bias,
+            "reason": None,
+        }
+    except Exception:
+        return None
+
+
 def fetch_oi_summary(symbols: list[str]) -> dict:
     """Option symbols ki list se CE/PE OI, PCR aur soft OI bias nikalta hai."""
     if not symbols:
@@ -126,45 +171,49 @@ def fetch_oi_summary(symbols: list[str]) -> dict:
         "reason": None,
     }
     try:
-        r = _client().quotes(data={"symbols": ",".join(symbols[:50])})
-        if r.get("s") != "ok":
-            out["reason"] = str(r.get("message") or r)
-            return out
-        rows = r.get("d") or []
-        ce_oi = 0.0
-        pe_oi = 0.0
-        found_oi = False
-        for item in rows:
-            if not isinstance(item, dict):
-                continue
-            v = item.get("v") if isinstance(item.get("v"), dict) else {}
-            sym = str(item.get("symbol") or v.get("symbol") or item.get("n") or "")
-            raw_oi = v.get("oi", item.get("oi"))
-            if raw_oi is not None:
-                found_oi = True
-            oi = float(raw_oi or 0.0)
-            if sym.endswith("CE"):
-                ce_oi += oi
-            elif sym.endswith("PE"):
-                pe_oi += oi
-        if not found_oi and ce_oi == 0.0 and pe_oi == 0.0:
-            out["reason"] = "quotes mein oi field nahi mila"
-            return out
-        pcr = (pe_oi / ce_oi) if ce_oi > 0 else None
-        if pcr is not None and pcr >= 1.1:
-            bias = "BULLISH"
-        elif pcr is not None and pcr <= 0.85:
-            bias = "BEARISH"
-        else:
-            bias = "NEUTRAL"
-        out.update(
-            available=True,
-            total_ce_oi=ce_oi,
-            total_pe_oi=pe_oi,
-            pcr=pcr,
-            bias=bias,
-            reason=None,
-        )
+        client = _client()
+        r = client.quotes(data={"symbols": ",".join(symbols[:50])})
+        if r.get("s") == "ok":
+            rows = r.get("d") or []
+            ce_oi = 0.0
+            pe_oi = 0.0
+            found_oi = False
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                v = item.get("v") if isinstance(item.get("v"), dict) else {}
+                sym = str(item.get("symbol") or v.get("symbol") or item.get("n") or "")
+                raw_oi = v.get("oi", item.get("oi"))
+                if raw_oi is not None:
+                    found_oi = True
+                oi = float(raw_oi or 0.0)
+                if sym.endswith("CE"):
+                    ce_oi += oi
+                elif sym.endswith("PE"):
+                    pe_oi += oi
+            if found_oi or ce_oi > 0.0 or pe_oi > 0.0:
+                pcr = (pe_oi / ce_oi) if ce_oi > 0 else None
+                if pcr is not None and pcr >= 1.1:
+                    bias = "BULLISH"
+                elif pcr is not None and pcr <= 0.85:
+                    bias = "BEARISH"
+                else:
+                    bias = "NEUTRAL"
+                out.update(
+                    available=True,
+                    total_ce_oi=ce_oi,
+                    total_pe_oi=pe_oi,
+                    pcr=pcr,
+                    bias=bias,
+                    reason=None,
+                )
+                return out
+
+        chain_summary = _oi_from_optionchain(client)
+        if chain_summary:
+            return chain_summary
+
+        out["reason"] = "quotes/optionchain mein oi field nahi mila"
     except Exception as e:
         out["reason"] = str(e)
     return out
