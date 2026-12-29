@@ -1,6 +1,7 @@
 """Trading engine. Monitor (monitor.py) isko chalata hai, UI nahi.
 Trades ka SL/target premium (Nifty) ya spot (crude) par check hota hai."""
 import logging
+import re
 from datetime import datetime
 
 from ginger import fyers, levels, options, setup as trade_setup, state
@@ -9,7 +10,6 @@ from ginger.data import fetch_candles
 
 log = logging.getLogger("signal_engine")
 
-# Timeframe ke hisaab se kitne din ka data lana hai (EMA50 + ADX14 ke liye)
 TIMEFRAME_DAYS = {
     "5": 5,
     "15": 10,
@@ -22,7 +22,6 @@ def session_open(market: str, now: datetime) -> bool:
 
 
 def _candles(market: str, timeframe: str = "5"):
-    """Market config ke source ke hisaab se candles lao."""
     tf = str(timeframe).replace("min", "").strip()
     days = TIMEFRAME_DAYS.get(tf, 5)
     m = MARKETS[market]
@@ -36,22 +35,72 @@ def _candles(market: str, timeframe: str = "5"):
                 return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=days, resolution=tf)
             raise
 
-    # CRUDEOIL (config.py mein source="fyers" hai)
     if m.get("source") == "fyers":
         return fyers.fetch_crude_candles(m["symbol"], days=days, resolution=tf)
 
-    # Fallback: purana Twelve Data feed
     try:
         return fetch_candles(market, timeframe=f"{tf}min")
     except TypeError:
         return fetch_candles(market)
 
 
-def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | None:
-    """Signal page ke liye strike/option premium preview.
-    HOLD par koi option nahi dikhaya jata, isliye koi CE/PE nahi dikhega."""
+def _oi_symbols_around_leg(leg: dict, spot: float, now: datetime, steps: tuple[int, ...] = (-2, -1, 0, 1, 2)) -> list[str]:
+    sym = str(leg.get("symbol") or "")
+    strike = leg.get("strike")
+    step_pts = 50
+    try:
+        base_strike = int(round(float(strike) / step_pts) * step_pts) if strike is not None else int(round(spot / step_pts) * step_pts)
+    except Exception:
+        base_strike = int(round(spot / step_pts) * step_pts)
+
+    symbols: list[str] = []
+    if sym:
+        symbols.append(sym)
+        m = re.match(r"^(.*?)(\d{4,6})(CE|PE)$", sym)
+        if m:
+            prefix = m.group(1)
+            for d in steps:
+                st_val = base_strike + d * step_pts
+                symbols.append(f"{prefix}{st_val}CE")
+                symbols.append(f"{prefix}{st_val}PE")
+            return list(dict.fromkeys(symbols))
+
+    for d in steps:
+        st_val = base_strike + d * step_pts
+        for opt_type in ("CE", "PE"):
+            try:
+                cand = options.pick_leg(
+                    float(st_val),
+                    opt_type,
+                    choice="ATM",
+                    today=now.date(),
+                    expiry_override=secret("NIFTY_EXPIRY"),
+                )
+                if cand.get("symbol"):
+                    symbols.append(cand["symbol"])
+            except Exception:
+                continue
+    return list(dict.fromkeys(symbols))
+
+
+def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict | None, dict | None]:
+    oi_summary = None
+    ref_leg = None
+    try:
+        ref_leg = options.pick_leg(
+            spot,
+            "CE" if signal != "SELL" else "PE",
+            choice=secret("NIFTY_STRIKE", "ATM"),
+            today=now.date(),
+            expiry_override=secret("NIFTY_EXPIRY"),
+        )
+        oi_symbols = _oi_symbols_around_leg(ref_leg, spot, now)
+        oi_summary = fyers.fetch_oi_summary(oi_symbols)
+    except Exception as e:
+        oi_summary = {"available": False, "bias": "NEUTRAL", "pcr": None, "reason": str(e)}
+
     if signal not in ("BUY", "SELL"):
-        return None
+        return None, oi_summary
 
     opt = "CE" if signal == "BUY" else "PE"
     try:
@@ -64,7 +113,7 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | Non
         )
         ltp = fyers.ltp(leg["symbol"])
         lv = levels.option_levels(ltp)
-        return {
+        preview = {
             "symbol": leg["symbol"],
             "strike": leg.get("strike"),
             "option_type": opt,
@@ -73,13 +122,13 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | Non
             "target": lv["target"] if lv else None,
             "risk": lv["risk"] if lv else None,
         }
+        return preview, oi_summary
     except Exception as e:
         log.warning("NIFTY option preview error: %s", e)
-        return {"error": str(e)}
+        return {"error": str(e)}, oi_summary
 
 
 def peek(market: str, timeframe: str = "5") -> dict:
-    """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
     df = _candles(market, timeframe=timeframe)
     if df is None or df.empty:
@@ -94,7 +143,9 @@ def peek(market: str, timeframe: str = "5") -> dict:
         "timeframe": f"{str(timeframe).replace('min', '').strip()} min",
     }
     if market == "NIFTY":
-        out["option"] = _nifty_option_preview(spot, s["signal"], now)
+        opt_preview, oi_summary = _nifty_option_preview(spot, s["signal"], now)
+        out["option"] = opt_preview
+        out["oi"] = oi_summary
     out["why"] = trade_setup.explain(df)
     return out
 
@@ -194,7 +245,6 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
 
 
 def step(market: str, timeframe: str = "5") -> dict:
-    """Ek market + ek timeframe ke liye: khule trades check, phir naya signal."""
     now = datetime.now(IST)
     timeframe = str(timeframe).replace("min", "").strip()
 
@@ -209,7 +259,6 @@ def step(market: str, timeframe: str = "5") -> dict:
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
-    # 1) Is timeframe ke khule trades ka SL / target check
     for t in state.open_trades(market, timeframe):
         price = _current_price(market, t, spot)
         if price is None:
@@ -219,7 +268,6 @@ def step(market: str, timeframe: str = "5") -> dict:
         if reason:
             _close(t, price, reason, now)
 
-    # 2) Naya signal
     if s["signal"] != "HOLD":
         _maybe_open(market, timeframe, s, spot, now)
 
