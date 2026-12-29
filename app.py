@@ -153,8 +153,9 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
                 st.write(f"**Exit:** {_fmt_num(trade.get('exit_price'))} ({trade.get('exit_reason')})")
         elif sig != "HOLD":
             action_label = "Sell / Entry Ref" if sig == "SELL" else "Buy / Entry Ref"
-            st.markdown("**Setup levels (DB trade nahi mila)**")
-            st.write(f"**{action_label}:** {_fmt_num(v.get('spot'))}")
+            entry_ref = s.get("entry_ref") if s.get("entry_ref") is not None else v.get("spot")
+            st.markdown("**Setup levels (locked preview)**")
+            st.write(f"**{action_label}:** {_fmt_num(entry_ref)}")
             st.write(f"**SL:** {_fmt_num(s.get('sl'))}")
             st.write(f"**Target (TP):** {_fmt_num(s.get('target'))}")
             if market == "NIFTY":
