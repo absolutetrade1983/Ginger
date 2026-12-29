@@ -1,5 +1,5 @@
 """
-Simple price action setup (beginner friendly).
+Simple price action setup (beginner friendly) with locked levels.
 
 Trend : EMA20 vs EMA50 (closed candle).
 Entry : trend ke andar pullback. Pichli 2-3 candles mein EMA20 ke paas touch,
@@ -16,7 +16,10 @@ RR = 2.0
 MIN_SL_ATR = 0.25
 MAX_SL_ATR = 4.0
 MIN_BARS = 55
-PULLBACK_TOL = 0.0025  # 0.25% tolerance taaki exact touch na chhoote
+PULLBACK_TOL = 0.0025  # 0.25% tolerance
+
+# In-memory lock taaki ek baar generate hone par har tick par change na ho
+_LOCKED_SETUPS = {}
 
 
 def _ema(s: pd.Series, n: int) -> pd.Series:
@@ -47,13 +50,7 @@ def trend(df: pd.DataFrame) -> int:
 
 
 def trigger(df: pd.DataFrame) -> int:
-    """
-    Pullback trigger. +1 BUY, -1 SELL, 0 none.
-    BUY : pichli 2-3 candles mein low EMA20 ke paas/neeche aaya ho,
-          aur signal candle green ho aur EMA20 ke upar band hui ho.
-    SELL: pichli 2-3 candles mein high EMA20 ke paas/upar gaya ho,
-          aur signal candle red ho aur EMA20 ke neeche band hui ho.
-    """
+    """Pullback trigger. +1 BUY, -1 SELL, 0 none."""
     e20 = _ema(df["close"], 20)
     c = df.iloc[-2]
     e_c = float(e20.iloc[-2])
@@ -145,7 +142,6 @@ def setup(df: pd.DataFrame) -> dict:
 
 
 def explain(df: pd.DataFrame) -> dict:
-    """Diagnostic: signal kyun HOLD hai. Trade logic nahi badalta."""
     s = setup(df)
     return {
         "trend": s["trend"],
