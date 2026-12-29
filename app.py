@@ -129,12 +129,19 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
             opt = v.get("option") or {}
             if opt.get("error"):
                 st.caption(f"Option info: {opt['error']}")
-            else:
+            elif opt:
                 strike = opt.get("strike")
                 opt_type = opt.get("option_type", "")
                 strike_label = f"{strike} {opt_type}".strip() if strike is not None else (opt_type or "—")
                 st.write(f"**Strike:** {strike_label}")
                 st.write(f"**Symbol:** {opt.get('symbol') or '—'}")
+
+            oi = v.get("oi") or {}
+            if oi.get("available"):
+                st.write(f"**OI Bias:** {oi.get('bias')} (PCR: {_fmt_num(oi.get('pcr'), 2)})")
+                st.caption(f"CE OI: {_fmt_num(oi.get('total_ce_oi'), 0)} | PE OI: {_fmt_num(oi.get('total_pe_oi'), 0)}")
+            else:
+                st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
 
         if trade:
             st.markdown("**Trade (fixed levels)**")
