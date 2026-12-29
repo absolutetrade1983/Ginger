@@ -102,7 +102,6 @@ def trades_view(market: str) -> None:
 
 
 def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
-    """Is timeframe ki is signal candle ka trade (agar khula ho), jo fixed entry/SL/target rakhta hai."""
     if not candle:
         return None
     for t in trades:
@@ -118,11 +117,13 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
     candle_raw = s.get("signal_candle")
     candle_txt = str(candle_raw or "—").replace("T", " ")[:19]
     trade = _trade_for_candle(trades, candle_raw, tf_val)
+    reason_txt = (v.get("why") or {}).get("reason") or s.get("reason") or "—"
 
     with st.container(border=True):
         st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
         st.write(f"**Spot Ref:** {_fmt_num(v.get('spot'))}")
         st.write(f"**Trend:** {trend_txt}")
+        st.caption(f"Reason: {reason_txt}")
 
         if market == "NIFTY":
             opt = v.get("option") or {}
@@ -136,7 +137,6 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
                 st.write(f"**Symbol:** {opt.get('symbol') or '—'}")
 
         if trade:
-            # Trade khul chuka hai: entry, SL, target fixed hain (kabhi live nahi badalte)
             st.markdown("**Trade (fixed levels)**")
             st.write(f"**Entry:** {_fmt_num(trade.get('entry_price'))}")
             st.write(f"**SL:** {_fmt_num(trade.get('sl'))}")
