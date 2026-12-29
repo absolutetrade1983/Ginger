@@ -15,19 +15,6 @@ def strategy(name: str):
     return deco
 
 
-@strategy("ema_9_21_cross")
-def ema_cross(df: pd.DataFrame) -> int:
-    if len(df) < 22:
-        return 0
-    e9 = df.close.ewm(span=9, adjust=False).mean()
-    e21 = df.close.ewm(span=21, adjust=False).mean()
-    if e9.iloc[-2] <= e21.iloc[-2] and e9.iloc[-1] > e21.iloc[-1]:
-        return 1
-    if e9.iloc[-2] >= e21.iloc[-2] and e9.iloc[-1] < e21.iloc[-1]:
-        return -1
-    return 0
-
-
 @strategy("rsi_14")
 def rsi(df: pd.DataFrame) -> int:
     if len(df) < 16:
@@ -88,7 +75,7 @@ def hh_hl_pullback(df: pd.DataFrame) -> int:
     h1, h2 = ph[-2], ph[-1]
     l1, l2 = pl[-2], pl[-1]
     last = df.iloc[-1]
-    tol = 0.002 * last.close  # 0.2% ka tolerance (pehle 0.1% bahut strict tha)
+    tol = 0.002 * last.close  # 0.2% ka tolerance
 
     if h2 > h1 and l2 > l1 and abs(last.low - l2) <= tol and last.close > last.open:
         return 1
