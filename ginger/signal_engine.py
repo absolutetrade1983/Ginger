@@ -1,10 +1,13 @@
 """Trading engine. Monitor (monitor.py) isko chalata hai, UI nahi.
 Trades ka SL/target premium (Nifty) ya spot (crude) par check hota hai."""
+import logging
 from datetime import datetime
 
 from ginger import fyers, levels, options, setup as trade_setup, state
 from ginger.config import COST_PER_ORDER, FLIP_CLOSES, IST, MARKETS, MAX_OPEN_TRADES, secret
 from ginger.data import fetch_candles
+
+log = logging.getLogger("signal_engine")
 
 # Timeframe ke hisaab se kitne din ka data lana hai (EMA50 + ADX14 ke liye)
 TIMEFRAME_DAYS = {
@@ -19,12 +22,13 @@ def session_open(market: str, now: datetime) -> bool:
 
 
 def _candles(market: str, timeframe: str = "5"):
-    """NIFTY candles Fyers index symbol se lao; baaki markets purane feed par."""
+    """Market config ke source ke hisaab se candles lao."""
     tf = str(timeframe).replace("min", "").strip()
     days = TIMEFRAME_DAYS.get(tf, 5)
+    m = MARKETS[market]
 
     if market == "NIFTY":
-        symbol = MARKETS[market].get("spot_symbol") or "NSE:NIFTY50-INDEX"
+        symbol = m.get("spot_symbol") or "NSE:NIFTY50-INDEX"
         try:
             return fyers.fetch_crude_candles(symbol, days=days, resolution=tf)
         except Exception:
@@ -32,7 +36,11 @@ def _candles(market: str, timeframe: str = "5"):
                 return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=days, resolution=tf)
             raise
 
-    # Crude Oil MCX (Twelve Data) — agar fetch_candles timeframe accept karta hai to pass karo
+    # CRUDEOIL (config.py mein source="fyers" hai)
+    if m.get("source") == "fyers":
+        return fyers.fetch_crude_candles(m["symbol"], days=days, resolution=tf)
+
+    # Fallback: purana Twelve Data feed
     try:
         return fetch_candles(market, timeframe=f"{tf}min")
     except TypeError:
@@ -66,14 +74,16 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | Non
             "risk": lv["risk"] if lv else None,
         }
     except Exception as e:
+        log.warning("NIFTY option preview error: %s", e)
         return {"error": str(e)}
 
 
 def peek(market: str, timeframe: str = "5") -> dict:
-    """UI ke liye: sirf signal dekho, koi trade mat kholo.
-    NIFTY ke liye strike/option premium levels bhi attach karta hai."""
+    """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
     df = _candles(market, timeframe=timeframe)
+    if df is None or df.empty:
+        raise RuntimeError(f"{market} {timeframe}min: koi candle data nahi mila")
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
@@ -92,8 +102,9 @@ def peek(market: str, timeframe: str = "5") -> dict:
 def _current_price(market: str, trade: dict, spot: float | None) -> float | None:
     if market == "NIFTY":
         try:
-            return fyers.ltp(trade["symbol"])  # option ka live premium
-        except Exception:
+            return fyers.ltp(trade["symbol"])
+        except Exception as e:
+            log.warning("LTP fail for %s: %s", trade["symbol"], e)
             return None
     return spot
 
@@ -106,12 +117,12 @@ def _close(trade: dict, price: float, reason: str, now: datetime) -> None:
     state.close_trade(trade["id"], price, reason, now.isoformat(), pnl, r)
 
 
-def _close_all(market: str, now: datetime, reason: str) -> None:
+def _close_all(market: str, now: datetime, reason: str, timeframe: str = "5") -> None:
     spot = None
     try:
-        spot = float(_candles(market)["close"].iloc[-1])
-    except Exception:
-        pass
+        spot = float(_candles(market, timeframe=timeframe)["close"].iloc[-1])
+    except Exception as e:
+        log.warning("_close_all spot fetch fail for %s: %s", market, e)
     for t in state.open_trades(market):
         price = _current_price(market, t, spot) or t.get("last_price") or t["entry_price"]
         _close(t, price, reason, now)
@@ -134,7 +145,8 @@ def _instrument(market: str, signal: str, spot: float, now: datetime) -> dict:
 
 def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime) -> None:
     if state.candle_used(market, timeframe, s["signal_candle"]):
-        return  # is timeframe ki is candle par pehle hi trade ho chuka hai
+        log.info("%s %smin skipped: candle %s already used", market, timeframe, s["signal_candle"])
+        return
 
     if FLIP_CLOSES:
         for t in state.open_trades(market, timeframe):
@@ -143,18 +155,21 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
                 _close(t, price, "Signal flip", now)
 
     if len(state.open_trades(market, timeframe)) >= MAX_OPEN_TRADES:
+        log.info("%s %smin skipped: MAX_OPEN_TRADES (%s) reached", market, timeframe, MAX_OPEN_TRADES)
         return
 
     try:
         inst = _instrument(market, s["signal"], spot, now)
     except Exception as e:
-        print(f"[{now.isoformat()}] {market} entry skipped: {e}", flush=True)
+        log.error("%s %smin entry skipped: %s", market, timeframe, e)
         return
+
     if market == "NIFTY":
         lv = levels.option_levels(inst["entry"])
     else:
         lv = levels.spot_levels(inst["position"], inst["entry"], s["sl"])
     if not lv:
+        log.warning("%s %smin skipped: invalid levels for entry=%s sl=%s", market, timeframe, inst["entry"], s.get("sl"))
         return
 
     m = MARKETS[market]
@@ -185,10 +200,12 @@ def step(market: str, timeframe: str = "5") -> dict:
 
     if not session_open(market, now):
         if state.open_trades(market):
-            _close_all(market, now, "Session end")
-        return {"market": market, "status": "session_closed"}
+            _close_all(market, now, "Session end", timeframe=timeframe)
+        return {"market": market, "timeframe": timeframe, "status": "session_closed"}
 
     df = _candles(market, timeframe=timeframe)
+    if df is None or df.empty:
+        return {"market": market, "timeframe": timeframe, "status": "no_data"}
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
