@@ -144,8 +144,10 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
                 st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
 
         if trade:
+            entry_time_txt = str(trade.get("entry_time") or "—").replace("T", " ")[:19]
             st.markdown("**Trade (fixed levels)**")
             st.write(f"**Entry:** {_fmt_num(trade.get('entry_price'))}")
+            st.write(f"**Entry Time:** {entry_time_txt}")
             st.write(f"**SL:** {_fmt_num(trade.get('sl'))}")
             st.write(f"**Target:** {_fmt_num(trade.get('target'))}")
             st.write(f"**Status:** {trade.get('status')}")
