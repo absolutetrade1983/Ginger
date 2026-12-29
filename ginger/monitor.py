@@ -7,7 +7,7 @@ import logging
 import time
 
 from ginger import signal_engine, state
-from ginger.config import MARKETS, MONITOR_SECONDS
+from ginger.config import DB_PATH, MARKETS, MONITOR_SECONDS
 
 TIMEFRAMES = ("5", "15", "30")  # har timeframe apna trade alag banata hai
 
@@ -17,8 +17,9 @@ log = logging.getLogger("monitor")
 
 def main() -> None:
     state.init_db()
-    log.info("Monitor shuru. Har %s sec check hoga.", MONITOR_SECONDS)
+    log.info("Monitor shuru (DB=%s). Har %s sec check hoga.", DB_PATH.resolve(), MONITOR_SECONDS)
     while True:
+        loop_start = time.monotonic()
         for market in MARKETS:
             for tf in TIMEFRAMES:
                 try:
@@ -26,7 +27,8 @@ def main() -> None:
                     log.info("%s %smin: %s", market, tf, res)
                 except Exception:
                     log.exception("%s %smin step fail hua", market, tf)
-        time.sleep(MONITOR_SECONDS)
+        elapsed = time.monotonic() - loop_start
+        time.sleep(max(1.0, MONITOR_SECONDS - elapsed))
 
 
 if __name__ == "__main__":
