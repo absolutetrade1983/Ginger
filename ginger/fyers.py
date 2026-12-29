@@ -111,3 +111,60 @@ def ltp(symbol: str) -> float:
     if "lp" not in v:
         raise RuntimeError(f"Fyers quote mein 'lp' nahi mila for {symbol}: {item}")
     return float(v["lp"])
+
+
+def fetch_oi_summary(symbols: list[str]) -> dict:
+    """Option symbols ki list se CE/PE OI, PCR aur soft OI bias nikalta hai."""
+    if not symbols:
+        return {"available": False, "reason": "no symbols"}
+    out = {
+        "available": False,
+        "total_ce_oi": 0.0,
+        "total_pe_oi": 0.0,
+        "pcr": None,
+        "bias": "NEUTRAL",
+        "reason": None,
+    }
+    try:
+        r = _client().quotes(data={"symbols": ",".join(symbols[:50])})
+        if r.get("s") != "ok":
+            out["reason"] = str(r.get("message") or r)
+            return out
+        rows = r.get("d") or []
+        ce_oi = 0.0
+        pe_oi = 0.0
+        found_oi = False
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            v = item.get("v") if isinstance(item.get("v"), dict) else {}
+            sym = str(item.get("symbol") or v.get("symbol") or item.get("n") or "")
+            raw_oi = v.get("oi", item.get("oi"))
+            if raw_oi is not None:
+                found_oi = True
+            oi = float(raw_oi or 0.0)
+            if sym.endswith("CE"):
+                ce_oi += oi
+            elif sym.endswith("PE"):
+                pe_oi += oi
+        if not found_oi and ce_oi == 0.0 and pe_oi == 0.0:
+            out["reason"] = "quotes mein oi field nahi mila"
+            return out
+        pcr = (pe_oi / ce_oi) if ce_oi > 0 else None
+        if pcr is not None and pcr >= 1.1:
+            bias = "BULLISH"
+        elif pcr is not None and pcr <= 0.85:
+            bias = "BEARISH"
+        else:
+            bias = "NEUTRAL"
+        out.update(
+            available=True,
+            total_ce_oi=ce_oi,
+            total_pe_oi=pe_oi,
+            pcr=pcr,
+            bias=bias,
+            reason=None,
+        )
+    except Exception as e:
+        out["reason"] = str(e)
+    return out
