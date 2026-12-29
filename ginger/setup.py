@@ -2,8 +2,8 @@
 Simple price action setup (beginner friendly).
 
 Trend : EMA20 vs EMA50 (closed candle).
-Entry : trend ke andar pullback. Pichli candle ne EMA20 ko chhua, aur
-        signal candle EMA20 ke trend wali side par band hui, sahi color ke saath.
+Entry : trend ke andar pullback. Pichli 2-3 candles mein EMA20 ke paas touch,
+        aur signal candle EMA20 ke trend wali side par band hui.
 SL    : signal candle ka low (BUY) / high (SELL), ATR ke bounds ke saath.
 Target: 1:2 risk-reward.
 
@@ -14,8 +14,9 @@ import pandas as pd
 
 RR = 2.0
 MIN_SL_ATR = 0.25
-MAX_SL_ATR = 3.5
+MAX_SL_ATR = 4.0
 MIN_BARS = 55
+PULLBACK_TOL = 0.0025  # 0.25% tolerance taaki exact touch na chhoote
 
 
 def _ema(s: pd.Series, n: int) -> pd.Series:
@@ -48,21 +49,35 @@ def trend(df: pd.DataFrame) -> int:
 def trigger(df: pd.DataFrame) -> int:
     """
     Pullback trigger. +1 BUY, -1 SELL, 0 none.
-    BUY : pichli candle ka low EMA20 ke neeche/barabar tha, aur
-          signal candle green hai aur EMA20 ke upar band hui.
-    SELL: pichli candle ka high EMA20 ke upar/barabar tha, aur
-          signal candle red hai aur EMA20 ke neeche band hui.
+    BUY : pichli 2-3 candles mein low EMA20 ke paas/neeche aaya ho,
+          aur signal candle green ho aur EMA20 ke upar band hui ho.
+    SELL: pichli 2-3 candles mein high EMA20 ke paas/upar gaya ho,
+          aur signal candle red ho aur EMA20 ke neeche band hui ho.
     """
     e20 = _ema(df["close"], 20)
-    p, c = df.iloc[-3], df.iloc[-2]
-    e_p, e_c = float(e20.iloc[-3]), float(e20.iloc[-2])
-
-    p_low, p_high = float(p["low"]), float(p["high"])
+    c = df.iloc[-2]
+    e_c = float(e20.iloc[-2])
     c_open, c_close = float(c["open"]), float(c["close"])
 
-    if c_close > c_open and c_close > e_c and p_low <= e_p:
+    lookback_start = max(0, len(df) - 5)
+    prev_slice = df.iloc[lookback_start:-2]
+    ema_slice = e20.iloc[lookback_start:-2]
+
+    if prev_slice.empty:
+        return 0
+
+    touched_bull = any(
+        float(row["low"]) <= float(ema_val) * (1.0 + PULLBACK_TOL)
+        for (_, row), ema_val in zip(prev_slice.iterrows(), ema_slice)
+    )
+    touched_bear = any(
+        float(row["high"]) >= float(ema_val) * (1.0 - PULLBACK_TOL)
+        for (_, row), ema_val in zip(prev_slice.iterrows(), ema_slice)
+    )
+
+    if c_close > c_open and c_close > e_c and touched_bull:
         return 1
-    if c_close < c_open and c_close < e_c and p_high >= e_p:
+    if c_close < c_open and c_close < e_c and touched_bear:
         return -1
     return 0
 
@@ -80,8 +95,10 @@ def setup(df: pd.DataFrame) -> dict:
         "sl": None,
         "target": None,
         "signal_candle": candle_ts,
+        "reason": "HOLD",
     }
     if df is None or len(df) < MIN_BARS:
+        result["reason"] = f"data kam hai ({0 if df is None else len(df)} < {MIN_BARS})"
         return result
 
     t = trend(df)
@@ -89,11 +106,17 @@ def setup(df: pd.DataFrame) -> dict:
     result["trend"] = t
     result["trigger"] = g
 
-    if t == 0 or t != g:
+    if t == 0:
+        result["reason"] = "EMA20 aur EMA50 barabar hain, trend nahi hai"
+        return result
+    if t != g:
+        name = "bullish" if t == 1 else "bearish"
+        result["reason"] = f"Trend {name} hai par pullback + {name} candle abhi nahi bani"
         return result
 
     atr_val = float(_atr(df).iloc[-2])
     if not np.isfinite(atr_val) or atr_val <= 0.0:
+        result["reason"] = "ATR invalid hai"
         return result
 
     c = df.iloc[-2]
@@ -105,32 +128,27 @@ def setup(df: pd.DataFrame) -> dict:
             sl = price - MIN_SL_ATR * atr_val
         risk = price - sl
         if risk <= 0.0 or risk > MAX_SL_ATR * atr_val:
+            result["reason"] = "BUY SL/risk ATR range ke bahar hai"
             return result
-        result.update(signal="BUY", sl=sl, target=price + RR * risk)
+        result.update(signal="BUY", sl=sl, target=price + RR * risk, reason="OK")
     else:
         sl = float(c["high"])
         if (sl - price) < MIN_SL_ATR * atr_val:
             sl = price + MIN_SL_ATR * atr_val
         risk = sl - price
         if risk <= 0.0 or risk > MAX_SL_ATR * atr_val:
+            result["reason"] = "SELL SL/risk ATR range ke bahar hai"
             return result
-        result.update(signal="SELL", sl=sl, target=price - RR * risk)
+        result.update(signal="SELL", sl=sl, target=price - RR * risk, reason="OK")
 
     return result
 
 
 def explain(df: pd.DataFrame) -> dict:
     """Diagnostic: signal kyun HOLD hai. Trade logic nahi badalta."""
-    if df is None or len(df) < MIN_BARS:
-        return {"reason": f"data kam hai ({0 if df is None else len(df)} < {MIN_BARS})"}
-    t = trend(df)
-    g = trigger(df)
-    info = {"trend": t, "trigger": g}
-    if t == 0:
-        info["reason"] = "EMA20 aur EMA50 barabar hain, trend nahi hai"
-    elif t != g:
-        name = "bullish" if t == 1 else "bearish"
-        info["reason"] = f"Trend {name} hai par pullback + {name} candle abhi nahi bani"
-    else:
-        info["reason"] = "Trend + pullback trigger ok; SL/risk check baaki"
-    return info
+    s = setup(df)
+    return {
+        "trend": s["trend"],
+        "trigger": s["trigger"],
+        "reason": s["reason"],
+    }
