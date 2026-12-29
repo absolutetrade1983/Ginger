@@ -35,6 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_trades_market_status ON trades(market, status);
 CREATE INDEX IF NOT EXISTS idx_trades_candle ON trades(market, signal_candle);
 """
 
+_INITIALIZED_PATHS: set[str] = set()
+
 
 def _migrate(conn) -> None:
     """Purane DB mein timeframe column nahi hota, use add karo (purani trades '5' maani jaayengi)."""
@@ -46,13 +48,18 @@ def _migrate(conn) -> None:
 
 @contextmanager
 def _db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+    db_file = DB_PATH.resolve()
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_file, timeout=30)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA busy_timeout=30000")
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA)
-        _migrate(conn)
+        key = str(db_file)
+        if key not in _INITIALIZED_PATHS:
+            conn.executescript(SCHEMA)
+            _migrate(conn)
+            _INITIALIZED_PATHS.add(key)
         yield conn
         conn.commit()
     finally:
@@ -60,6 +67,7 @@ def _db():
 
 
 def init_db() -> None:
+    _INITIALIZED_PATHS.discard(str(DB_PATH.resolve()))
     with _db():
         pass
 
