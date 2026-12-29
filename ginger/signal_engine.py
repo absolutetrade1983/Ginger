@@ -40,8 +40,12 @@ def _candles(market: str, timeframe: str = "5"):
 
 
 def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | None:
-    """Signal page ke liye strike/option premium (LTP, SL, Target) preview."""
-    opt = "CE" if signal == "BUY" else ("PE" if signal == "SELL" else "CE")
+    """Signal page ke liye strike/option premium preview.
+    HOLD par koi option nahi dikhaya jata, isliye koi CE/PE nahi dikhega."""
+    if signal not in ("BUY", "SELL"):
+        return None
+
+    opt = "CE" if signal == "BUY" else "PE"
     try:
         leg = options.pick_leg(
             spot,
@@ -51,7 +55,7 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> dict | Non
             expiry_override=secret("NIFTY_EXPIRY"),
         )
         ltp = fyers.ltp(leg["symbol"])
-        lv = levels.option_levels(ltp) if signal != "HOLD" else None
+        lv = levels.option_levels(ltp)
         return {
             "symbol": leg["symbol"],
             "strike": leg.get("strike"),
