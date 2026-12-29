@@ -1,4 +1,6 @@
+import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 from fyers_apiv3 import fyersModel
@@ -6,7 +8,8 @@ from fyers_apiv3.fyersModel import SessionModel
 
 from ginger.config import IST, secret
 
-# Fyers token roz expire hota hai, isliye us din ke liye hi valid rakhte hain.
+# Fyers token roz expire hota hai; disk par save karte hain taaki app.py aur monitor.py dono share kar sakein.
+_TOKEN_FILE = Path("data/fyers_token.json")
 _state = {"token": None, "day": None}
 
 
@@ -14,7 +17,31 @@ def _today():
     return datetime.now(IST).date()
 
 
+def _load_token() -> None:
+    if _state["token"] is not None and _state["day"] == _today():
+        return
+    if _TOKEN_FILE.exists():
+        try:
+            data = json.loads(_TOKEN_FILE.read_text(encoding="utf-8"))
+            if data.get("day") == str(_today()) and data.get("token"):
+                _state["token"] = data["token"]
+                _state["day"] = _today()
+        except Exception:
+            pass
+
+
+def _save_token(token: str) -> None:
+    _state["token"] = token
+    _state["day"] = _today()
+    _TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _TOKEN_FILE.write_text(
+        json.dumps({"token": token, "day": str(_today())}),
+        encoding="utf-8",
+    )
+
+
 def is_logged_in() -> bool:
+    _load_token()
     return _state["token"] is not None and _state["day"] == _today()
 
 
@@ -39,7 +66,7 @@ def exchange_auth_code(auth_code: str) -> None:
     resp = s.generate_token()
     if resp.get("s") != "ok" or "access_token" not in resp:
         raise RuntimeError(f"Fyers token error: {resp.get('message', resp)}")
-    _state.update(token=resp["access_token"], day=_today())
+    _save_token(resp["access_token"])
 
 
 def _client():
@@ -65,8 +92,11 @@ def fetch_crude_candles(symbol: str, days: int = 5, resolution: str = "5") -> pd
     }
     r = _client().history(data=data)
     if r.get("s") != "ok":
-        raise RuntimeError(f"Fyers history error: {r.get('message', r)}")
-    df = pd.DataFrame(r["candles"], columns=["epoch", "open", "high", "low", "close", "volume"])
+        raise RuntimeError(f"Fyers history error for {symbol}: {r.get('message', r)}")
+    candles = r.get("candles") or []
+    if not candles:
+        raise RuntimeError(f"Fyers ne {symbol} ke liye empty candles bheje")
+    df = pd.DataFrame(candles, columns=["epoch", "open", "high", "low", "close", "volume"])
     df["datetime"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
     return df.drop(columns=["epoch"])
 
