@@ -10,6 +10,7 @@ from ginger.data import fetch_candles
 
 log = logging.getLogger("signal_engine")
 
+# Timeframe ke hisaab se kitne din ka data lana hai (EMA50 + ADX14 ke liye)
 TIMEFRAME_DAYS = {
     "5": 5,
     "15": 10,
@@ -22,6 +23,7 @@ def session_open(market: str, now: datetime) -> bool:
 
 
 def _candles(market: str, timeframe: str = "5"):
+    """Market config ke source ke hisaab se candles lao."""
     tf = str(timeframe).replace("min", "").strip()
     days = TIMEFRAME_DAYS.get(tf, 5)
     m = MARKETS[market]
@@ -35,21 +37,30 @@ def _candles(market: str, timeframe: str = "5"):
                 return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=days, resolution=tf)
             raise
 
+    # CRUDEOIL (config.py mein source="fyers" hai)
     if m.get("source") == "fyers":
         return fyers.fetch_crude_candles(m["symbol"], days=days, resolution=tf)
 
+    # Fallback: purana Twelve Data feed
     try:
         return fetch_candles(market, timeframe=f"{tf}min")
     except TypeError:
         return fetch_candles(market)
 
 
-def _oi_symbols_around_leg(leg: dict, spot: float, now: datetime, steps: tuple[int, ...] = (-2, -1, 0, 1, 2)) -> list[str]:
+def _oi_symbols_around_leg(
+    leg: dict, spot: float, now: datetime, steps: tuple[int, ...] = (-2, -1, 0, 1, 2)
+) -> list[str]:
+    """ATM/selected leg ke aas-paas CE/PE symbols banata hai."""
     sym = str(leg.get("symbol") or "")
     strike = leg.get("strike")
     step_pts = 50
     try:
-        base_strike = int(round(float(strike) / step_pts) * step_pts) if strike is not None else int(round(spot / step_pts) * step_pts)
+        base_strike = (
+            int(round(float(strike) / step_pts) * step_pts)
+            if strike is not None
+            else int(round(spot / step_pts) * step_pts)
+        )
     except Exception:
         base_strike = int(round(spot / step_pts) * step_pts)
 
@@ -84,8 +95,8 @@ def _oi_symbols_around_leg(leg: dict, spot: float, now: datetime, steps: tuple[i
 
 
 def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict | None, dict | None]:
+    """Signal page ke liye strike/option premium preview aur OI summary."""
     oi_summary = None
-    ref_leg = None
     try:
         ref_leg = options.pick_leg(
             spot,
@@ -129,6 +140,7 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict
 
 
 def peek(market: str, timeframe: str = "5") -> dict:
+    """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
     df = _candles(market, timeframe=timeframe)
     if df is None or df.empty:
@@ -220,7 +232,13 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
     else:
         lv = levels.spot_levels(inst["position"], inst["entry"], s["sl"])
     if not lv:
-        log.warning("%s %smin skipped: invalid levels for entry=%s sl=%s", market, timeframe, inst["entry"], s.get("sl"))
+        log.warning(
+            "%s %smin skipped: invalid levels for entry=%s sl=%s",
+            market,
+            timeframe,
+            inst["entry"],
+            s.get("sl"),
+        )
         return
 
     m = MARKETS[market]
@@ -245,6 +263,7 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
 
 
 def step(market: str, timeframe: str = "5") -> dict:
+    """Ek market + ek timeframe ke liye: khule trades check, phir naya signal."""
     now = datetime.now(IST)
     timeframe = str(timeframe).replace("min", "").strip()
 
@@ -259,6 +278,7 @@ def step(market: str, timeframe: str = "5") -> dict:
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
+    # 1) Is timeframe ke khule trades ka SL / target check
     for t in state.open_trades(market, timeframe):
         price = _current_price(market, t, spot)
         if price is None:
@@ -268,6 +288,7 @@ def step(market: str, timeframe: str = "5") -> dict:
         if reason:
             _close(t, price, reason, now)
 
+    # 2) Naya signal
     if s["signal"] != "HOLD":
         _maybe_open(market, timeframe, s, spot, now)
 
