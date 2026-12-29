@@ -145,6 +145,17 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
             if trade.get("status") == "closed":
                 st.write(f"**Exit:** {_fmt_num(trade.get('exit_price'))} ({trade.get('exit_reason')})")
         elif sig != "HOLD":
+            action_label = "Sell / Entry Ref" if sig == "SELL" else "Buy / Entry Ref"
+            st.markdown("**Setup levels (DB trade nahi mila)**")
+            st.write(f"**{action_label}:** {_fmt_num(v.get('spot'))}")
+            st.write(f"**SL:** {_fmt_num(s.get('sl'))}")
+            st.write(f"**Target (TP):** {_fmt_num(s.get('target'))}")
+            if market == "NIFTY":
+                opt = v.get("option") or {}
+                if not opt.get("error") and opt.get("ltp") is not None:
+                    st.write(f"**Option LTP:** {_fmt_num(opt.get('ltp'))}")
+                    st.write(f"**Option SL:** {_fmt_num(opt.get('sl'))}")
+                    st.write(f"**Option Target:** {_fmt_num(opt.get('target'))}")
             st.caption("Is candle ka trade nahi khula (entry skip hua ya ye timeframe trade nahi leta)")
 
         st.caption(f"Timeframe: {tf_label} | Candle: {candle_txt}")
