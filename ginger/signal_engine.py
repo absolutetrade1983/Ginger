@@ -1,8 +1,10 @@
 """Trading engine. Monitor (monitor.py) isko chalata hai, UI nahi.
 Trades ka SL/target premium (Nifty) ya spot (crude) par check hota hai."""
+import json
 import logging
 import re
 from datetime import datetime
+from pathlib import Path
 
 from ginger import fyers, levels, options, setup as trade_setup, state
 from ginger.config import COST_PER_ORDER, FLIP_CLOSES, IST, MARKETS, MAX_OPEN_TRADES, secret
@@ -10,12 +12,85 @@ from ginger.data import fetch_candles
 
 log = logging.getLogger("signal_engine")
 
-# Timeframe ke hisaab se kitne din ka data lana hai (EMA50 + ADX14 ke liye)
 TIMEFRAME_DAYS = {
     "5": 5,
     "15": 10,
     "30": 15,
 }
+
+_LOCK_FILE = Path("data/signal_locks.json")
+
+
+def _load_locks() -> dict:
+    if not _LOCK_FILE.exists():
+        return {}
+    try:
+        data = json.loads(_LOCK_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_locks(locks: dict) -> None:
+    try:
+        _LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _LOCK_FILE.write_text(json.dumps(locks), encoding="utf-8")
+    except Exception as e:
+        log.warning("Signal lock save fail: %s", e)
+
+
+def _lock_preview(market: str, tf: str, spot: float, s: dict, opt_preview: dict | None) -> dict:
+    """Ek signal_candle ke liye preview levels freeze karta hai taaki UI par jump na karein."""
+    sig = s.get("signal")
+    candle = s.get("signal_candle")
+    if sig not in ("BUY", "SELL") or not candle:
+        return s
+
+    key = f"{market}:{tf}:{candle}"
+    locks = _load_locks()
+    day_prefix = str(candle)[:10]
+
+    # Purane din ke locks saaf rakho
+    locks = {k: v for k, v in locks.items() if str(v.get("day", "")) == day_prefix}
+
+    if key in locks and locks[key].get("signal") == sig:
+        locked = locks[key]
+        s = dict(s)
+        s["entry_ref"] = locked.get("entry_ref", spot)
+        s["sl"] = locked.get("sl", s.get("sl"))
+        s["target"] = locked.get("target", s.get("target"))
+        if opt_preview and not opt_preview.get("error") and locked.get("option"):
+            for fld in ("ltp", "sl", "target", "risk", "symbol", "strike"):
+                if locked["option"].get(fld) is not None:
+                    opt_preview[fld] = locked["option"][fld]
+        return s
+
+    entry_ref = float(spot)
+    locked_entry = {
+        "day": day_prefix,
+        "signal": sig,
+        "entry_ref": entry_ref,
+        "sl": s.get("sl"),
+        "target": s.get("target"),
+        "option": (
+            {
+                "symbol": opt_preview.get("symbol"),
+                "strike": opt_preview.get("strike"),
+                "ltp": opt_preview.get("ltp"),
+                "sl": opt_preview.get("sl"),
+                "target": opt_preview.get("target"),
+                "risk": opt_preview.get("risk"),
+            }
+            if opt_preview and not opt_preview.get("error")
+            else None
+        ),
+    }
+    locks[key] = locked_entry
+    _save_locks(locks)
+
+    s = dict(s)
+    s["entry_ref"] = entry_ref
+    return s
 
 
 def session_open(market: str, now: datetime) -> bool:
@@ -37,11 +112,9 @@ def _candles(market: str, timeframe: str = "5"):
                 return fyers.fetch_crude_candles("NSE:NIFTY50-INDEX", days=days, resolution=tf)
             raise
 
-    # CRUDEOIL (config.py mein source="fyers" hai)
     if m.get("source") == "fyers":
         return fyers.fetch_crude_candles(m["symbol"], days=days, resolution=tf)
 
-    # Fallback: purana Twelve Data feed
     try:
         return fetch_candles(market, timeframe=f"{tf}min")
     except TypeError:
@@ -142,9 +215,10 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict
 def peek(market: str, timeframe: str = "5") -> dict:
     """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
-    df = _candles(market, timeframe=timeframe)
+    tf = str(timeframe).replace("min", "").strip()
+    df = _candles(market, timeframe=tf)
     if df is None or df.empty:
-        raise RuntimeError(f"{market} {timeframe}min: koi candle data nahi mila")
+        raise RuntimeError(f"{market} {tf}min: koi candle data nahi mila")
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
@@ -152,12 +226,14 @@ def peek(market: str, timeframe: str = "5") -> dict:
         "market": market,
         "spot": spot,
         "setup": s,
-        "timeframe": f"{str(timeframe).replace('min', '').strip()} min",
+        "timeframe": f"{tf} min",
     }
+    opt_preview = None
     if market == "NIFTY":
         opt_preview, oi_summary = _nifty_option_preview(spot, s["signal"], now)
         out["option"] = opt_preview
         out["oi"] = oi_summary
+    out["setup"] = _lock_preview(market, tf, spot, s, opt_preview)
     out["why"] = trade_setup.explain(df)
     return out
 
@@ -278,7 +354,6 @@ def step(market: str, timeframe: str = "5") -> dict:
     spot = float(df["close"].iloc[-1])
     s = trade_setup.setup(df)
 
-    # 1) Is timeframe ke khule trades ka SL / target check
     for t in state.open_trades(market, timeframe):
         price = _current_price(market, t, spot)
         if price is None:
@@ -288,7 +363,6 @@ def step(market: str, timeframe: str = "5") -> dict:
         if reason:
             _close(t, price, reason, now)
 
-    # 2) Naya signal
     if s["signal"] != "HOLD":
         _maybe_open(market, timeframe, s, spot, now)
 
