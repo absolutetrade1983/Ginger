@@ -17,6 +17,8 @@ def strategy(name: str):
 
 @strategy("ema_9_21_cross")
 def ema_cross(df: pd.DataFrame) -> int:
+    if len(df) < 22:
+        return 0
     e9 = df.close.ewm(span=9, adjust=False).mean()
     e21 = df.close.ewm(span=21, adjust=False).mean()
     if e9.iloc[-2] <= e21.iloc[-2] and e9.iloc[-1] > e21.iloc[-1]:
@@ -28,10 +30,14 @@ def ema_cross(df: pd.DataFrame) -> int:
 
 @strategy("rsi_14")
 def rsi(df: pd.DataFrame) -> int:
+    if len(df) < 16:
+        return 0
     d = df.close.diff()
     up = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-    dn = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean().replace(0, 1e-9)
     r = (100 - 100 / (1 + up / dn)).iloc[-1]
+    if pd.isna(r):
+        return 0
     if r < 30:
         return 1
     if r > 70:
@@ -41,8 +47,10 @@ def rsi(df: pd.DataFrame) -> int:
 
 @strategy("opening_range_breakout")
 def orb(df: pd.DataFrame) -> int:
-    # Sirf aaj ki pehli 6 candles (5-min => 09:15 se 09:45) ka range
-    today = df[df["datetime"].dt.date == df["datetime"].iloc[-1].date()]
+    if len(df) < 8 or "datetime" not in df.columns:
+        return 0
+    dt = pd.to_datetime(df["datetime"])
+    today = df[dt.dt.date == dt.iloc[-1].date()]
     if len(today) < 8:
         return 0
     rng = today.iloc[:6]
@@ -77,19 +85,15 @@ def hh_hl_pullback(df: pd.DataFrame) -> int:
     if len(ph) < 2 or len(pl) < 2:
         return 0
 
-    h1, h2 = ph[-2], ph[-1]   # pichla aur latest swing high
-    l1, l2 = pl[-2], pl[-1]   # pichla aur latest swing low
+    h1, h2 = ph[-2], ph[-1]
+    l1, l2 = pl[-2], pl[-1]
     last = df.iloc[-1]
-    tol = 0.001 * last.close  # 0.1% ka tolerance
+    tol = 0.002 * last.close  # 0.2% ka tolerance (pehle 0.1% bahut strict tha)
 
-    # Uptrend (HH + HL): price HL ke paas aaye aur bullish candle bane
     if h2 > h1 and l2 > l1 and abs(last.low - l2) <= tol and last.close > last.open:
         return 1
-
-    # Downtrend (LH + LL): price LH ke paas aaye aur bearish candle bane
     if h2 < h1 and l2 < l1 and abs(last.high - h2) <= tol and last.close < last.open:
         return -1
-
     return 0
 
 
@@ -97,18 +101,17 @@ def _smc_state(df: pd.DataFrame, k: int = 3, zone_life: int = 50):
     h, l, o, c = df.high.values, df.low.values, df.open.values, df.close.values
     n = len(df)
     trend = 0
-    sh = sl = None                     # confirmed swing high / low: (bar, price)
-    ev = {}                            # event naam -> bar index
-    bull, bear = [], []                # zones: (low, high, created_bar)
+    sh = sl = None
+    ev = {}
+    bull, bear = [], []
 
     for t in range(2 * k, n):
-        p = t - k                      # ye pivot ab confirm hua
+        p = t - k
         if h[p] == h[p - k:p + k + 1].max():
             sh = (p, h[p])
         if l[p] == l[p - k:p + k + 1].min():
             sl = (p, l[p])
 
-        # Liquidity sweep
         if sl and l[t] < sl[1] and c[t] > sl[1]:
             ev["sweep_bull"] = t
             sl = None
@@ -116,7 +119,6 @@ def _smc_state(df: pd.DataFrame, k: int = 3, zone_life: int = 50):
             ev["sweep_bear"] = t
             sh = None
 
-        # BOS / CHoCH + order block
         if sh and c[t] > sh[1]:
             trend = 1
             ev["bull_break"] = t
@@ -134,14 +136,12 @@ def _smc_state(df: pd.DataFrame, k: int = 3, zone_life: int = 50):
                     break
             sl = None
 
-        # Fair value gap
         if t >= 2:
             if l[t] > h[t - 2] and c[t - 1] > o[t - 1]:
                 bull.append((h[t - 2], l[t], t))
             if h[t] < l[t - 2] and c[t - 1] < o[t - 1]:
                 bear.append((h[t], l[t - 2], t))
 
-        # Purani zones hatao, aur jo price ne tod di ho
         bull = [z for z in bull if t - z[2] <= zone_life and c[t] >= z[0]]
         bear = [z for z in bear if t - z[2] <= zone_life and c[t] <= z[1]]
 
@@ -167,12 +167,8 @@ def smc_combo(df: pd.DataFrame) -> int:
     bull_touch = any(l <= zh and c >= zl for zl, zh, _ in bull)
     bear_touch = any(h >= zl and c <= zh for zl, zh, _ in bear)
 
-    # Long: uptrend, haal mein bullish sweep ya BOS, price bullish zone mein wapas aaye, bullish candle
     if trend == 1 and (recent("sweep_bull") or recent("bull_break")) and bull_touch and c > o:
         return 1
-
-    # Short: downtrend, bearish sweep ya BOS, price bearish zone mein wapas aaye, bearish candle
     if trend == -1 and (recent("sweep_bear") or recent("bear_break")) and bear_touch and c < o:
         return -1
-
     return 0
