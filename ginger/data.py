@@ -29,10 +29,11 @@ def fetch_twelvedata(symbol: str, interval: str = "5min", outputsize: int = 200)
     return df
 
 
-def fetch_candles(market: str) -> pd.DataFrame:
+def fetch_candles(market: str, timeframe: str = "5", days: int = 5) -> pd.DataFrame:
     m = MARKETS[market]
+    tf = str(timeframe).replace("min", "").strip() or "5"
     if m["source"] == "twelvedata":
-        return fetch_twelvedata(m["symbol"])
+        return fetch_twelvedata(m["symbol"], interval=f"{tf}min")
     if m["source"] == "fyers":
-        return fyers.fetch_crude_candles(m["symbol"])
+        return fyers.fetch_crude_candles(m["symbol"], days=days, resolution=tf)
     raise ValueError(f"Unknown source {m['source']}")
