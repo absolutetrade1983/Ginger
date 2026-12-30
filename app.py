@@ -163,6 +163,8 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
             if market == "NIFTY":
                 opt = v.get("option") or {}
                 if not opt.get("error") and opt.get("ltp") is not None:
+                    opt_entry = opt.get("entry") if opt.get("entry") is not None else opt.get("ltp")
+                    st.write(f"**Option Entry (LTP ref):** {_fmt_num(opt_entry)}")
                     st.write(f"**Option LTP:** {_fmt_num(opt.get('ltp'))}")
                     st.write(f"**Option SL:** {_fmt_num(opt.get('sl'))}")
                     st.write(f"**Option Target:** {_fmt_num(opt.get('target'))}")
