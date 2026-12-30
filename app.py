@@ -59,6 +59,25 @@ def _fmt_num(val, decimals: int = 2) -> str:
         return str(val)
 
 
+def _fmt_ts(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        return val.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S") if val.tzinfo else val.strftime("%Y-%m-%d %H:%M:%S")
+    txt = str(val).strip()
+    if not txt or txt in {"—", "None", "null"}:
+        return ""
+    return txt.replace("T", " ")[:19]
+
+
+def _trade_created_at(trade: dict) -> str:
+    for key in ("entry_time", "created_at", "created_time", "timestamp", "signal_candle"):
+        formatted = _fmt_ts(trade.get(key))
+        if formatted:
+            return formatted
+    return "—"
+
+
 def trades_view(market: str) -> None:
     trades = state.trades_for_day(market, datetime.now(IST).date())
     if not trades:
@@ -75,10 +94,9 @@ def trades_view(market: str) -> None:
             open_gross += levels.trade_pnl(
                 t["position"], t["entry_price"], t["last_price"], t["lot_size"], t["lots"], 0
             )["gross"]
-        entry_time = str(t.get("entry_time") or "")
         rows.append({
             "ID": t["id"],
-            "Created At": entry_time.replace("T", " ")[:19] if entry_time else "—",
+            "Created At": _trade_created_at(t),
             "Signal": t["signal"],
             "Symbol": t["symbol"],
             "Entry": round(t["entry_price"], 2),
@@ -115,7 +133,7 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
     sig = s["signal"]
     trend_txt = TREND_LABELS.get(s["trend"], str(s["trend"]))
     candle_raw = s.get("signal_candle")
-    candle_txt = str(candle_raw or "—").replace("T", " ")[:19]
+    candle_txt = _fmt_ts(candle_raw) or "—"
     trade = _trade_for_candle(trades, candle_raw, tf_val)
     reason_txt = (v.get("why") or {}).get("reason") or s.get("reason") or "—"
 
@@ -142,7 +160,7 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
                 st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
 
         if trade:
-            entry_time_txt = str(trade.get("entry_time") or "—").replace("T", " ")[:19]
+            entry_time_txt = _trade_created_at(trade)
             st.markdown("**Trade (fixed levels)**")
             st.write(f"**Entry:** {_fmt_num(trade.get('entry_price'))}")
             st.write(f"**Entry Time:** {entry_time_txt}")
