@@ -121,7 +121,6 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
 
     with st.container(border=True):
         st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
-        st.write(f"**Spot Ref:** {_fmt_num(v.get('spot'))}")
         st.write(f"**Trend:** {trend_txt}")
         st.caption(f"Reason: {reason_txt}")
 
