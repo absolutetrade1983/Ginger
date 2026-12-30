@@ -134,7 +134,6 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
                 opt_type = opt.get("option_type", "")
                 strike_label = f"{strike} {opt_type}".strip() if strike is not None else (opt_type or "—")
                 st.write(f"**Strike:** {strike_label}")
-                st.write(f"**Symbol:** {opt.get('symbol') or '—'}")
 
             oi = v.get("oi") or {}
             if oi.get("available"):
@@ -154,12 +153,6 @@ def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trad
             if trade.get("status") == "closed":
                 st.write(f"**Exit:** {_fmt_num(trade.get('exit_price'))} ({trade.get('exit_reason')})")
         elif sig != "HOLD":
-            action_label = "Sell / Entry Ref" if sig == "SELL" else "Buy / Entry Ref"
-            entry_ref = s.get("entry_ref") if s.get("entry_ref") is not None else v.get("spot")
-            st.markdown("**Setup levels (locked preview)**")
-            st.write(f"**{action_label}:** {_fmt_num(entry_ref)}")
-            st.write(f"**SL:** {_fmt_num(s.get('sl'))}")
-            st.write(f"**Target (TP):** {_fmt_num(s.get('target'))}")
             if market == "NIFTY":
                 opt = v.get("option") or {}
                 if not opt.get("error") and opt.get("ltp") is not None:
