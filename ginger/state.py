@@ -1,8 +1,9 @@
 """Trades ka record (SQLite). Har trade ka apna id, SL, target aur P&L."""
-import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
+import sqlite3
 
-from ginger.config import DB_PATH
+from ginger.config import DB_PATH, IST
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trades (
@@ -106,10 +107,16 @@ def candle_used(market: str, timeframe: str, signal_candle: str) -> bool:
 
 
 def add_trade(t: dict) -> int:
-    cols = ",".join(t.keys())
-    marks = ",".join("?" * len(t))
+    payload = dict(t)
+    if not str(payload.get("entry_time") or "").strip():
+        payload["entry_time"] = (
+            str(payload.get("signal_candle") or "").strip()
+            or datetime.now(IST).isoformat()
+        )
+    cols = ",".join(payload.keys())
+    marks = ",".join("?" * len(payload))
     with _db() as c:
-        cur = c.execute(f"INSERT INTO trades ({cols}) VALUES ({marks})", tuple(t.values()))
+        cur = c.execute(f"INSERT INTO trades ({cols}) VALUES ({marks})", tuple(payload.values()))
         return cur.lastrowid
 
 
