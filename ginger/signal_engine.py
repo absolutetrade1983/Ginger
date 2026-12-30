@@ -60,12 +60,18 @@ def _lock_preview(market: str, tf: str, spot: float, s: dict, opt_preview: dict 
         s["sl"] = locked.get("sl", s.get("sl"))
         s["target"] = locked.get("target", s.get("target"))
         if opt_preview and not opt_preview.get("error") and locked.get("option"):
-            for fld in ("ltp", "sl", "target", "risk", "symbol", "strike"):
+            for fld in ("entry", "ltp", "sl", "target", "risk", "symbol", "strike"):
                 if locked["option"].get(fld) is not None:
                     opt_preview[fld] = locked["option"][fld]
+            if opt_preview.get("entry") is None and opt_preview.get("ltp") is not None:
+                opt_preview["entry"] = opt_preview["ltp"]
         return s
 
     entry_ref = float(spot)
+    opt_entry = None
+    if opt_preview and not opt_preview.get("error"):
+        opt_entry = opt_preview.get("entry") if opt_preview.get("entry") is not None else opt_preview.get("ltp")
+
     locked_entry = {
         "day": day_prefix,
         "signal": sig,
@@ -76,6 +82,7 @@ def _lock_preview(market: str, tf: str, spot: float, s: dict, opt_preview: dict 
             {
                 "symbol": opt_preview.get("symbol"),
                 "strike": opt_preview.get("strike"),
+                "entry": opt_entry,
                 "ltp": opt_preview.get("ltp"),
                 "sl": opt_preview.get("sl"),
                 "target": opt_preview.get("target"),
@@ -201,6 +208,7 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict
             "symbol": leg["symbol"],
             "strike": leg.get("strike"),
             "option_type": opt,
+            "entry": ltp,
             "ltp": ltp,
             "sl": lv["sl"] if lv else None,
             "target": lv["target"] if lv else None,
