@@ -77,3 +77,53 @@ def check_cross(plan: dict, ltp_now: float, option_candles: pd.DataFrame | None)
     if ltp_now > plan["chase_max"]:
         return False, f"LTP {ltp_now:.2f} > chase limit {plan['chase_max']:.2f}, entry skip"
     return True, f"{ref_name} {ref:.2f} >= trigger {trigger:.2f}"
+
+
+# ---------- CRUDE (spot) expected move ----------
+# Crude mein options premium nahi hota, isliye expected move spot candles ki ATR14 se nikalta hai.
+CRUDE_PLAN_GATE = os.getenv("CRUDE_PLAN_GATE", "1") == "1"
+CRUDE_MOVE_MULT = float(os.getenv("CRUDE_MOVE_MULT", "1.0"))
+CRUDE_MOVE_PCT = float(os.getenv("CRUDE_MOVE_PCT", "0.002"))   # fallback: spot ka 0.2%
+CRUDE_CHASE_PCT = float(os.getenv("CRUDE_CHASE_PCT", "0.002"))  # trigger se 0.2% aage nahi
+
+
+def spot_expected_move(df: pd.DataFrame | None, price: float) -> tuple[float, str]:
+    if df is not None and len(df) >= ATR_N + 1:
+        h = df["high"].astype(float)
+        l = df["low"].astype(float)
+        c = df["close"].astype(float)
+        tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+        atr = float(tr.tail(ATR_N).mean())
+        if np.isfinite(atr) and atr > 0:
+            return round(atr * CRUDE_MOVE_MULT, 2), f"spot ATR{ATR_N} x {CRUDE_MOVE_MULT}"
+    return round(price * CRUDE_MOVE_PCT, 2), f"spot {CRUDE_MOVE_PCT:.1%} (fallback)"
+
+
+def build_spot_plan(sig: str, entry_ref: float, sl: float | None, df: pd.DataFrame | None) -> dict:
+    """Crude entry plan: trigger = signal candle ka close +/- expected move, chase limit trigger ke paas."""
+    move, basis = spot_expected_move(df, entry_ref)
+    buy = sig == "BUY"
+    trigger = round(entry_ref + move, 2) if buy else round(entry_ref - move, 2)
+    chase = round(trigger * (1 + CRUDE_CHASE_PCT), 2) if buy else round(trigger * (1 - CRUDE_CHASE_PCT), 2)
+    return {
+        "signal": sig,
+        "entry_ref": round(entry_ref, 2),
+        "sl": sl,
+        "move_pts": move,
+        "move_basis": basis,
+        "trigger": trigger,
+        "chase_max": chase,
+        "status": "pending",
+    }
+
+
+def check_spot_cross(plan: dict, closed_close: float, price_now: float) -> tuple[bool, str]:
+    """Closed candle ka close trigger ke us paar hona chahiye; live price chase limit ke andar."""
+    trig = plan["trigger"]
+    chase = plan["chase_max"]
+    buy = plan["signal"] == "BUY"
+    if (buy and closed_close < trig) or (not buy and closed_close > trig):
+        return False, f"closed close {closed_close:.2f} trigger {trig:.2f} ke paar nahi"
+    if (buy and price_now > chase) or (not buy and price_now < chase):
+        return False, f"live {price_now:.2f} chase limit {chase:.2f} ke bahar, skip"
+    return True, f"closed close {closed_close:.2f} trigger {trig:.2f} paar"
