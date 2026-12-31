@@ -12,6 +12,7 @@ state.init_db()
 
 MARKET_LABELS = {"NIFTY": "Nifty (options)", "CRUDEOIL": "Crude Oil MCX (spot)"}
 TIMEFRAMES = [("5 min", "5"), ("15 min", "15"), ("30 min", "30")]
+TREND_LABELS = {1: "Up", -1: "Down", 0: "Sideways"}
 
 tab_signal, tab_login, tab_stocks = st.tabs(["Signal", "Login", "Stocks"])
 
@@ -130,45 +131,52 @@ def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
 def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, trades: list) -> None:
     s = v["setup"]
     sig = s["signal"]
+    trend_txt = TREND_LABELS.get(s["trend"], str(s["trend"]))
     candle_raw = s.get("signal_candle")
     candle_txt = _fmt_ts(candle_raw) or "—"
     trade = _trade_for_candle(trades, candle_raw, tf_val)
 
-    if not trade:
-        st.caption(f"{tf_label}: is candle ka trade nahi khula")
-        return
-
     opt = v.get("option") or {}
     oi = v.get("oi") or {}
 
-    if market == "NIFTY":
-        strike = opt.get("strike")
-        opt_type = opt.get("option_type", "")
-        title = f"{sig} {strike} {opt_type}".strip() if strike is not None else f"{sig} {opt_type}".strip()
-    else:
-        title = f"{sig} {MARKET_LABELS.get(market, market)}"
-
     with st.container(border=True):
-        st.markdown(f":red[**⚡ {title} @ ₹{_fmt_num(trade.get('entry_price'))}**]")
+        if trade:
+            if market == "NIFTY":
+                strike = opt.get("strike")
+                opt_type = opt.get("option_type", "")
+                title = f"{sig} {strike} {opt_type}".strip() if strike is not None else f"{sig} {opt_type}".strip()
+            else:
+                title = f"{sig} {MARKET_LABELS.get(market, market)}"
+            st.markdown(f":red[**⚡ {title} @ ₹{_fmt_num(trade.get('entry_price'))}**]")
 
-        levels_line = [
-            f"SL: **₹{_fmt_num(trade.get('sl'))}**",
-            f"Target: **₹{_fmt_num(trade.get('target'))}**",
-            f"Status: **{trade.get('status')}**",
-        ]
-        if trade.get("status") == "closed":
-            levels_line.append(f"Exit: **₹{_fmt_num(trade.get('exit_price'))}** ({trade.get('exit_reason')})")
-        st.markdown(" · ".join(levels_line))
+            levels_line = [
+                f"SL: **₹{_fmt_num(trade.get('sl'))}**",
+                f"Target: **₹{_fmt_num(trade.get('target'))}**",
+                f"Status: **{trade.get('status')}**",
+            ]
+            if trade.get("status") == "closed":
+                levels_line.append(f"Exit: **₹{_fmt_num(trade.get('exit_price'))}** ({trade.get('exit_reason')})")
+            st.markdown(" · ".join(levels_line))
+        else:
+            st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
 
-        st.caption(f"Entry: {_trade_created_at(trade)} | Timeframe: {tf_label} | Candle: {candle_txt}")
+        st.markdown(f"Trend: **{trend_txt}** · Signal: **{sig}**")
 
-        if market == "NIFTY" and oi.get("available"):
-            st.markdown(" · ".join([
-                f"PCR: **{_fmt_num(oi.get('pcr'), 2)}**",
-                f"CE OI: **{_fmt_num(oi.get('total_ce_oi'), 0)}**",
-                f"PE OI: **{_fmt_num(oi.get('total_pe_oi'), 0)}**",
-                f"Bias: **{oi.get('bias')}**",
-            ]))
+        if market == "NIFTY":
+            if oi.get("available"):
+                st.markdown(" · ".join([
+                    f"PCR: **{_fmt_num(oi.get('pcr'), 2)}**",
+                    f"CE OI: **{_fmt_num(oi.get('total_ce_oi'), 0)}**",
+                    f"PE OI: **{_fmt_num(oi.get('total_pe_oi'), 0)}**",
+                    f"Bias: **{oi.get('bias')}**",
+                ]))
+            else:
+                st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
+
+        if trade:
+            st.caption(f"Entry: {_trade_created_at(trade)} | Timeframe: {tf_label} | Candle: {candle_txt}")
+        else:
+            st.caption(f"Is candle ka trade nahi khula | Timeframe: {tf_label} | Candle: {candle_txt}")
 
 
 @st.fragment(run_every=30)
