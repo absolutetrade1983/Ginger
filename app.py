@@ -147,10 +147,13 @@ def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
 
 
 def _trade_t1_t2(trade: dict) -> tuple[float | None, float | None]:
-    """T1 = entry se 1R, T2 = trade ka target (RR x risk, yaani 2R)."""
+    """NIFTY premium trade: T1 = entry x 1.15 (trade record mein), T2 = target.
+    Purane trades (bina t1 ke): T1 = entry se 1R, T2 = target (2R)."""
     entry = trade.get("entry_price")
     if entry is None:
         return None, None
+    if trade.get("t1") is not None:
+        return trade["t1"], trade.get("target")
     risk = trade.get("risk")
     if not risk and trade.get("sl") is not None:
         risk = abs(entry - trade["sl"])
@@ -211,6 +214,9 @@ def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, tr
             else:
                 st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
 
+        if market == "NIFTY" and v.get("premium_plan"):
+            _render_premium_plan(v["premium_plan"], trade)
+
         created_txt = _fmt_ts(s.get("created_at")) or "—"
         if trade:
             st.caption(
@@ -222,6 +228,31 @@ def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, tr
                 f"Signal created: {created_txt} | Is candle ka trade nahi khula | "
                 f"Timeframe: {tf_label} | Candle: {candle_txt}"
             )
+
+
+def _render_premium_plan(pp: dict, trade: dict | None) -> None:
+    """Premium entry plan: trigger, expected move, T1, T2, SL aur entry status."""
+    st.markdown("**Premium entry plan**")
+    st.markdown(" · ".join([
+        f"Premium (abhi): **₹{_fmt_num(pp.get('ltp_now'))}**",
+        f"Expected move: **~{_fmt_num(pp.get('move_pts'), 1)} pts**",
+        f"Entry trigger: **₹{_fmt_num(pp.get('trigger'))}**",
+    ]))
+    st.markdown(" · ".join([
+        f"T1: **₹{_fmt_num(pp.get('t1'))}**",
+        f"T2: **₹{_fmt_num(pp.get('t2'))}**",
+        f"SL: **₹{_fmt_num(pp.get('sl'))}**",
+    ]))
+    st.caption(
+        f"Closed candle {_fmt_num(pp.get('trigger'))} ke upar close ho to {pp.get('signal')} entry. "
+        f"Chase limit ₹{_fmt_num(pp.get('chase_max'))}. Basis: {pp.get('move_basis')}."
+    )
+    if trade:
+        st.caption("Entry ho chuki hai.")
+    elif pp.get("entry_ok"):
+        st.caption(f"Entry condition poori hai: {pp.get('entry_why')}")
+    else:
+        st.caption(f"Entry abhi nahi: {pp.get('entry_why')}")
 
 
 def _peek_with_timeout(market: str, tf_val: str) -> dict:
