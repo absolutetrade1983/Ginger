@@ -217,6 +217,20 @@ def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, tr
         if market == "NIFTY" and v.get("premium_plan"):
             _render_premium_plan(v["premium_plan"], trade)
 
+        sp = v.get("spot_plan")
+        if market == "CRUDEOIL" and sp and not trade:
+            st.markdown("**Expected move plan**")
+            st.markdown(" · ".join([
+                f"Expected move: **~{_fmt_num(sp.get('move_pts'))} pts**",
+                f"Trigger: **₹{_fmt_num(sp.get('trigger'))}**",
+                f"Chase limit: **₹{_fmt_num(sp.get('chase_max'))}**",
+                f"Status: **{sp.get('status')}**",
+            ]))
+            st.caption(
+                f"Closed candle {_fmt_num(sp.get('trigger'))} ke paar close ho to {sp.get('signal')} entry. "
+                f"Basis: {sp.get('move_basis')}."
+            )
+
         created_txt = _fmt_ts(s.get("created_at")) or "—"
         if trade:
             st.caption(
