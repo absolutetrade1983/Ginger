@@ -10,6 +10,7 @@ from pathlib import Path
 from ginger import fyers, greeks, levels, options, setup as trade_setup, state
 from ginger.config import COST_PER_ORDER, FLIP_CLOSES, IST, MARKETS, MAX_OPEN_TRADES, secret
 from ginger.data import fetch_candles
+from ginger import entry_gate
 
 log = logging.getLogger("signal_engine")
 
@@ -259,6 +260,65 @@ def _nifty_option_preview(spot: float, signal: str, now: datetime) -> tuple[dict
         return {"error": str(e)}, oi_summary
 
 
+def _option_candles(symbol: str, timeframe: str):
+    """Option premium ki closed candles. Fail hone par None (fallback logic chalegi)."""
+    tf = str(timeframe).replace("min", "").strip()
+    try:
+        return fyers.fetch_crude_candles(symbol, days=TIMEFRAME_DAYS.get(tf, 5), resolution=tf)
+    except Exception as e:
+        log.warning("Option candles fail for %s: %s", symbol, e)
+        return None
+
+
+def _premium_plan(market: str, timeframe: str, s: dict, spot: float, now: datetime) -> dict | None:
+    """Signal candle ke liye premium entry plan. Pehli baar banne par lock hota hai.
+
+    Returns dict: plan + symbol + ltp_now + option_candles. Signal HOLD ya leg na mile to None.
+    """
+    if s.get("signal") not in ("BUY", "SELL"):
+        return None
+    try:
+        leg = options.pick_leg(
+            spot,
+            "CE" if s["signal"] == "BUY" else "PE",
+            choice=secret("NIFTY_STRIKE", "ATM"),
+            today=now.date(),
+            expiry_override=secret("NIFTY_EXPIRY"),
+        )
+        symbol = leg["symbol"]
+        ltp_now = fyers.ltp(symbol)
+    except Exception as e:
+        log.error("Premium plan: leg/LTP fail: %s", e)
+        return None
+
+    candles = _option_candles(symbol, timeframe)
+    key = f"premium:{market}:{timeframe}:{s['signal']}:{s['signal_candle']}"
+    day = str(s["signal_candle"])[:10]
+    locks = {k: v for k, v in _load_locks().items() if str(v.get("day", "")) == day}
+    if key in locks:
+        plan = locks[key]["plan"]
+    else:
+        plan = entry_gate.build_plan(ltp_now, candles)
+        locks[key] = {"day": day, "plan": plan}
+        _save_locks(locks)
+
+    return {"plan": plan, "symbol": symbol, "ltp_now": ltp_now, "candles": candles, "key": key}
+
+
+def _maybe_open_premium(market: str, timeframe: str, s: dict, spot: float, now: datetime) -> None:
+    if state.candle_used(market, timeframe, s["signal_candle"]):
+        return
+    pp = _premium_plan(market, timeframe, s, spot, now)
+    if pp is None:
+        return
+    ok, why = entry_gate.check_cross(pp["plan"], pp["ltp_now"], pp["candles"])
+    if not ok:
+        log.info("%s %smin premium entry wait: %s", market, timeframe, why)
+        return
+    log.info("%s %smin premium entry: %s", market, timeframe, why)
+    _maybe_open(market, timeframe, s, spot, now, target_pct=entry_gate.T2_PCT)
+
+
 def peek(market: str, timeframe: str = "5") -> dict:
     """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
@@ -283,6 +343,12 @@ def peek(market: str, timeframe: str = "5") -> dict:
         out["oi"] = oi_summary
     out["setup"] = _lock_preview(market, tf, spot, s, opt_preview, now)
     out["why"] = trade_setup.explain(df)
+    if market == "NIFTY" and entry_gate.PREMIUM_GATE:
+        pp = _premium_plan(market, tf, s, spot, now)
+        if pp:
+            ok, why = entry_gate.check_cross(pp["plan"], pp["ltp_now"], pp["candles"])
+            out["premium_plan"] = {**pp["plan"], "symbol": pp["symbol"], "ltp_now": pp["ltp_now"],
+                                   "entry_ok": ok, "entry_why": why, "signal": s["signal"]}
     return out
 
 
@@ -373,7 +439,8 @@ def _greeks_check(market: str, spot: float, signal: str, now: datetime, inst: di
     return True, f"IV {iv:.1%}, delta {g['delta']:.2f}, theta/din {g['theta_per_day']:.2f}"
 
 
-def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime) -> None:
+def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime,
+                target_pct: float | None = None) -> None:
     if state.candle_used(market, timeframe, s["signal_candle"]):
         log.info("%s %smin skipped: candle %s already used", market, timeframe, s["signal_candle"])
         return
@@ -402,6 +469,8 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
 
     if market == "NIFTY":
         lv = levels.option_levels(inst["entry"])
+        if lv and target_pct:
+            lv["target"] = round(inst["entry"] * (1 + target_pct), 2)
     else:
         lv = levels.spot_levels(inst["position"], inst["entry"], s["sl"])
     if not lv:
@@ -427,6 +496,7 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
         "entry_time": now.isoformat(),
         "sl": lv["sl"],
         "target": lv["target"],
+        "t1": round(inst["entry"] * (1 + entry_gate.T1_PCT), 2) if market == "NIFTY" else None,
         "risk": lv["risk"],
         "signal_candle": s["signal_candle"],
         "status": "open",
@@ -460,9 +530,15 @@ def step(market: str, timeframe: str = "5") -> dict:
         reason = levels.hit(t["position"], t["sl"], t["target"], price)
         if reason:
             _close(t, price, reason, now)
+        elif t.get("t1") and price >= t["t1"]:
+            log.info("%s %smin T1 %.2f touched (trade chal raha hai, target T2 %.2f)",
+                     market, timeframe, t["t1"], t["target"])
 
     if s["signal"] != "HOLD":
-        _maybe_open(market, timeframe, s, spot, now)
+        if market == "NIFTY" and entry_gate.PREMIUM_GATE:
+            _maybe_open_premium(market, timeframe, s, spot, now)
+        else:
+            _maybe_open(market, timeframe, s, spot, now)
 
     return {
         "market": market,
