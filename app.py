@@ -146,6 +146,24 @@ def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
     return None
 
 
+def _trade_t1_t2(trade: dict) -> tuple[float | None, float | None]:
+    """T1 = entry se 1R, T2 = trade ka target (RR x risk, yaani 2R)."""
+    entry = trade.get("entry_price")
+    if entry is None:
+        return None, None
+    risk = trade.get("risk")
+    if not risk and trade.get("sl") is not None:
+        risk = abs(entry - trade["sl"])
+    if not risk:
+        return None, trade.get("target")
+    sign = 1 if trade.get("position") == levels.LONG else -1
+    t1 = entry + sign * risk
+    t2 = trade.get("target")
+    if t2 is None:
+        t2 = entry + sign * 2 * risk
+    return t1, t2
+
+
 def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, trades: list) -> None:
     s = v["setup"]
     sig = s["signal"]
@@ -167,9 +185,11 @@ def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, tr
                 title = f"{sig} {MARKET_LABELS.get(market, market)}"
             st.markdown(f":red[**⚡ {title} @ ₹{_fmt_num(trade.get('entry_price'))}**]")
 
+            t1, t2 = _trade_t1_t2(trade)
             levels_line = [
+                f"T1: **₹{_fmt_num(t1)}**",
+                f"T2: **₹{_fmt_num(t2)}**",
                 f"SL: **₹{_fmt_num(trade.get('sl'))}**",
-                f"Target: **₹{_fmt_num(trade.get('target'))}**",
                 f"Status: **{trade.get('status')}**",
             ]
             if trade.get("status") == "closed":
