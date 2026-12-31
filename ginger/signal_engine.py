@@ -319,6 +319,76 @@ def _maybe_open_premium(market: str, timeframe: str, s: dict, spot: float, now: 
     _maybe_open(market, timeframe, s, spot, now, target_pct=entry_gate.T2_PCT)
 
 
+
+def _crude_key(market: str, tf: str, sig: str, candle: str) -> str:
+    return f"crudeplan:{market}:{tf}:{sig}:{candle}"
+
+
+def _crude_plan_for(market: str, tf: str, s: dict) -> dict | None:
+    if market == "NIFTY" or not entry_gate.CRUDE_PLAN_GATE:
+        return None
+    sig, candle = s.get("signal"), s.get("signal_candle")
+    if sig not in ("BUY", "SELL") or not candle:
+        return None
+    rec = _load_locks().get(_crude_key(market, tf, sig, candle))
+    return rec.get("plan") if rec else None
+
+
+def _crude_make_plan(market: str, tf: str, s: dict, df, now: datetime) -> None:
+    if market == "NIFTY" or not entry_gate.CRUDE_PLAN_GATE:
+        return
+    sig, candle = s.get("signal"), s.get("signal_candle")
+    if sig not in ("BUY", "SELL") or not candle:
+        return
+    key = _crude_key(market, tf, sig, candle)
+    locks = _load_locks()
+    if key in locks:
+        return
+    plan = entry_gate.build_spot_plan(sig, float(s.get("entry_ref") or df["close"].iloc[-1]), s.get("sl"), df)
+    locks[key] = {"day": str(candle)[:10], "candle": candle, "plan": plan}
+    _save_locks(locks)
+
+
+def _crude_check_pending(market: str, tf: str, df, spot: float, now: datetime) -> None:
+    """Pending crude plans: jab plan wali candle closed ho jaye, tab close ko trigger se check karo."""
+    if market == "NIFTY" or not entry_gate.CRUDE_PLAN_GATE:
+        return
+    prefix = f"crudeplan:{market}:{tf}:"
+    locks = _load_locks()
+    changed = False
+    for key, rec in locks.items():
+        if not key.startswith(prefix):
+            continue
+        plan = rec.get("plan") or {}
+        if plan.get("status") != "pending":
+            continue
+        candle = rec.get("candle")
+        if state.candle_used(market, tf, candle):
+            plan["status"] = "entered"
+            changed = True
+            continue
+        mask = df["datetime"] == pd.Timestamp(candle)
+        if not mask.any():
+            continue
+        i = int(mask.values.argmax())
+        if i >= len(df) - 1:
+            continue  # plan wali candle abhi khuli hai
+        ok, why = entry_gate.check_spot_cross(plan, float(df["close"].iloc[i]), spot)
+        if not ok:
+            plan["status"] = "rejected"
+            plan["why"] = why
+            changed = True
+            log.info("%s %smin crude plan rejected: %s", market, tf, why)
+            continue
+        s2 = {"signal": plan["signal"], "signal_candle": candle, "sl": plan["sl"], "entry_ref": plan["trigger"]}
+        _maybe_open(market, tf, s2, spot, now)
+        plan["status"] = "entered" if state.candle_used(market, tf, candle) else "rejected"
+        plan["why"] = why if plan["status"] == "entered" else "trade nahi khula (MAX_OPEN ya levels)"
+        changed = True
+    if changed:
+        _save_locks(locks)
+
+
 def peek(market: str, timeframe: str = "5") -> dict:
     """UI ke liye: sirf signal dekho, koi trade mat kholo."""
     now = datetime.now(IST)
@@ -343,6 +413,10 @@ def peek(market: str, timeframe: str = "5") -> dict:
         out["oi"] = oi_summary
     out["setup"] = _lock_preview(market, tf, spot, s, opt_preview, now)
     out["why"] = trade_setup.explain(df)
+    if market != "NIFTY":
+        cp = _crude_plan_for(market, tf, s)
+        if cp:
+            out["spot_plan"] = cp
     if market == "NIFTY" and entry_gate.PREMIUM_GATE:
         pp = _premium_plan(market, tf, s, spot, now)
         if pp:
@@ -543,8 +617,12 @@ def step(market: str, timeframe: str = "5") -> dict:
             log.info("%s %smin T1 %.2f touched (trade chal raha hai, target T2 %.2f)",
                      market, timeframe, t["t1"], t["target"])
 
-    if s["signal"] != "HOLD":
-        if market == "NIFTY" and entry_gate.PREMIUM_GATE:
+    if market != "NIFTY":
+        if s["signal"] != "HOLD":
+            _crude_make_plan(market, timeframe, s, df, now)
+        _crude_check_pending(market, timeframe, df, spot, now)
+    elif s["signal"] != "HOLD":
+        if entry_gate.PREMIUM_GATE:
             _maybe_open_premium(market, timeframe, s, spot, now)
         else:
             _maybe_open(market, timeframe, s, spot, now)
