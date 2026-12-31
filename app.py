@@ -12,7 +12,6 @@ state.init_db()
 
 MARKET_LABELS = {"NIFTY": "Nifty (options)", "CRUDEOIL": "Crude Oil MCX (spot)"}
 TIMEFRAMES = [("5 min", "5"), ("15 min", "15"), ("30 min", "30")]
-TREND_LABELS = {1: "Up", -1: "Down", 0: "Sideways"}
 
 tab_signal, tab_login, tab_stocks = st.tabs(["Signal", "Login", "Stocks"])
 
@@ -128,59 +127,48 @@ def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
     return None
 
 
-def _render_vertical_card(market: str, tf_label: str, tf_val: str, v: dict, trades: list) -> None:
+def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, trades: list) -> None:
     s = v["setup"]
     sig = s["signal"]
-    trend_txt = TREND_LABELS.get(s["trend"], str(s["trend"]))
     candle_raw = s.get("signal_candle")
     candle_txt = _fmt_ts(candle_raw) or "—"
     trade = _trade_for_candle(trades, candle_raw, tf_val)
-    reason_txt = (v.get("why") or {}).get("reason") or s.get("reason") or "—"
+
+    if not trade:
+        st.caption(f"{tf_label}: is candle ka trade nahi khula")
+        return
+
+    opt = v.get("option") or {}
+    oi = v.get("oi") or {}
+
+    if market == "NIFTY":
+        strike = opt.get("strike")
+        opt_type = opt.get("option_type", "")
+        title = f"{sig} {strike} {opt_type}".strip() if strike is not None else f"{sig} {opt_type}".strip()
+    else:
+        title = f"{sig} {MARKET_LABELS.get(market, market)}"
 
     with st.container(border=True):
-        st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
-        st.write(f"**Trend:** {trend_txt}")
-        st.caption(f"Reason: {reason_txt}")
+        st.markdown(f":red[**⚡ {title} @ ₹{_fmt_num(trade.get('entry_price'))}**]")
 
-        if market == "NIFTY":
-            opt = v.get("option") or {}
-            if opt.get("error"):
-                st.caption(f"Option info: {opt['error']}")
-            elif opt:
-                strike = opt.get("strike")
-                opt_type = opt.get("option_type", "")
-                strike_label = f"{strike} {opt_type}".strip() if strike is not None else (opt_type or "—")
-                st.write(f"**Strike:** {strike_label}")
+        levels_line = [
+            f"SL: **₹{_fmt_num(trade.get('sl'))}**",
+            f"Target: **₹{_fmt_num(trade.get('target'))}**",
+            f"Status: **{trade.get('status')}**",
+        ]
+        if trade.get("status") == "closed":
+            levels_line.append(f"Exit: **₹{_fmt_num(trade.get('exit_price'))}** ({trade.get('exit_reason')})")
+        st.markdown(" · ".join(levels_line))
 
-            oi = v.get("oi") or {}
-            if oi.get("available"):
-                st.write(f"**OI Bias:** {oi.get('bias')} (PCR: {_fmt_num(oi.get('pcr'), 2)})")
-                st.caption(f"CE OI: {_fmt_num(oi.get('total_ce_oi'), 0)} | PE OI: {_fmt_num(oi.get('total_pe_oi'), 0)}")
-            else:
-                st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
+        st.caption(f"Entry: {_trade_created_at(trade)} | Timeframe: {tf_label} | Candle: {candle_txt}")
 
-        if trade:
-            entry_time_txt = _trade_created_at(trade)
-            st.markdown("**Trade (fixed levels)**")
-            st.write(f"**Entry:** {_fmt_num(trade.get('entry_price'))}")
-            st.write(f"**Entry Time:** {entry_time_txt}")
-            st.write(f"**SL:** {_fmt_num(trade.get('sl'))}")
-            st.write(f"**Target:** {_fmt_num(trade.get('target'))}")
-            st.write(f"**Status:** {trade.get('status')}")
-            if trade.get("status") == "closed":
-                st.write(f"**Exit:** {_fmt_num(trade.get('exit_price'))} ({trade.get('exit_reason')})")
-        elif sig != "HOLD":
-            if market == "NIFTY":
-                opt = v.get("option") or {}
-                if not opt.get("error") and opt.get("ltp") is not None:
-                    opt_entry = opt.get("entry") if opt.get("entry") is not None else opt.get("ltp")
-                    st.write(f"**Option Entry (LTP ref):** {_fmt_num(opt_entry)}")
-                    st.write(f"**Option LTP:** {_fmt_num(opt.get('ltp'))}")
-                    st.write(f"**Option SL:** {_fmt_num(opt.get('sl'))}")
-                    st.write(f"**Option Target:** {_fmt_num(opt.get('target'))}")
-            st.caption("Is candle ka trade nahi khula (entry skip hua ya ye timeframe trade nahi leta)")
-
-        st.caption(f"Timeframe: {tf_label} | Candle: {candle_txt}")
+        if market == "NIFTY" and oi.get("available"):
+            st.markdown(" · ".join([
+                f"PCR: **{_fmt_num(oi.get('pcr'), 2)}**",
+                f"CE OI: **{_fmt_num(oi.get('total_ce_oi'), 0)}**",
+                f"PE OI: **{_fmt_num(oi.get('total_pe_oi'), 0)}**",
+                f"Bias: **{oi.get('bias')}**",
+            ]))
 
 
 @st.fragment(run_every=30)
@@ -197,7 +185,7 @@ def live(market: str) -> None:
         st.subheader(f"Time Frame {tf_label} Signal")
         try:
             v = signal_engine.peek(market, timeframe=tf_val)
-            _render_vertical_card(market, tf_label, tf_val, v, trades_today)
+            _render_horizontal_card(market, tf_label, tf_val, v, trades_today)
         except Exception as e:
             st.error(f"{tf_label}: {e}")
 
