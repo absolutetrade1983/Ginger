@@ -2,11 +2,12 @@
 Trades ka SL/target premium (Nifty) ya spot (crude) par check hota hai."""
 import json
 import logging
+import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from ginger import fyers, levels, options, setup as trade_setup, state
+from ginger import fyers, greeks, levels, options, setup as trade_setup, state
 from ginger.config import COST_PER_ORDER, FLIP_CLOSES, IST, MARKETS, MAX_OPEN_TRADES, secret
 from ginger.data import fetch_candles
 
@@ -19,6 +20,15 @@ TIMEFRAME_DAYS = {
 }
 
 _LOCK_FILE = Path("data/signal_locks.json")
+
+# ---------- Greeks gate (lenient defaults; env se badal sakte hain) ----------
+GREEKS_GATE = os.getenv("GREEKS_GATE", "1") == "1"       # 0 kar do to gate poori tarah band
+RISK_FREE_RATE = float(os.getenv("RISK_FREE_RATE", "0.065"))
+IV_MIN = float(os.getenv("IV_MIN", "0.03"))              # 3%
+IV_MAX = float(os.getenv("IV_MAX", "1.20"))              # 120%
+DELTA_MIN = float(os.getenv("DELTA_MIN", "0.10"))        # |delta| isse kam ho to trade nahi
+DELTA_MAX = float(os.getenv("DELTA_MAX", "0.80"))        # |delta| isse zyada ho to trade nahi
+THETA_PCT_MAX = float(os.getenv("THETA_PCT_MAX", "0.25"))  # roz premium ka 25% se zyada decay = block
 
 
 def _load_locks() -> dict:
@@ -290,10 +300,65 @@ def _instrument(market: str, signal: str, spot: float, now: datetime) -> dict:
     return {"symbol": MARKETS[market]["symbol"], "position": position, "entry": spot}
 
 
+def _greeks_check(market: str, spot: float, signal: str, now: datetime, inst: dict) -> tuple[bool, str]:
+    """True to trade khulega. Sirf NIFTY options par lagta hai. Data na mile to trade khulne deta hai."""
+    if market != "NIFTY" or not GREEKS_GATE:
+        return True, "greeks gate off"
+    try:
+        opt = "CE" if signal == "BUY" else "PE"
+        leg = options.pick_leg(
+            spot,
+            opt,
+            choice=secret("NIFTY_STRIKE", "ATM"),
+            today=now.date(),
+            expiry_override=secret("NIFTY_EXPIRY"),
+        )
+        strike = float(leg["strike"])
+        expiry = date.fromisoformat(leg["expiry"])
+        T = greeks.years_to_expiry(expiry, now)
+        price = float(inst["entry"])
+
+        iv = greeks.implied_vol(price, spot, strike, T, RISK_FREE_RATE, opt)
+        if iv is None:
+            return True, "IV nikal nahi paayi, gate skip"
+        g = greeks.greeks(spot, strike, T, RISK_FREE_RATE, iv, opt)
+        if g is None:
+            return True, "greeks nahi nikle, gate skip"
+    except Exception as e:
+        log.warning("Greeks check error (trade khulne diya): %s", e)
+        return True, f"greeks error, gate skip: {e}"
+
+    reasons = []
+    if not (IV_MIN <= iv <= IV_MAX):
+        reasons.append(f"IV {iv:.1%} range ({IV_MIN:.0%} to {IV_MAX:.0%}) ke bahar")
+    delta_abs = abs(g["delta"])
+    if not (DELTA_MIN <= delta_abs <= DELTA_MAX):
+        reasons.append(f"|delta| {delta_abs:.2f} range ({DELTA_MIN} to {DELTA_MAX}) ke bahar")
+    theta_pct = abs(g["theta_per_day"]) / price if price > 0 else 0.0
+    if theta_pct > THETA_PCT_MAX:
+        reasons.append(f"theta decay {theta_pct:.0%}/din premium ka (max {THETA_PCT_MAX:.0%})")
+
+    if reasons:
+        return False, "; ".join(reasons)
+    return True, f"IV {iv:.1%}, delta {g['delta']:.2f}, theta/din {g['theta_per_day']:.2f}"
+
+
 def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime) -> None:
     if state.candle_used(market, timeframe, s["signal_candle"]):
         log.info("%s %smin skipped: candle %s already used", market, timeframe, s["signal_candle"])
         return
+
+    try:
+        inst = _instrument(market, s["signal"], spot, now)
+    except Exception as e:
+        log.error("%s %smin entry skipped: %s", market, timeframe, e)
+        return
+
+    ok, why = _greeks_check(market, spot, s["signal"], now, inst)
+    if not ok:
+        log.info("%s %smin skipped by greeks: %s", market, timeframe, why)
+        return
+    log.info("%s %smin greeks ok: %s", market, timeframe, why)
 
     if FLIP_CLOSES:
         for t in state.open_trades(market, timeframe):
@@ -303,12 +368,6 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
 
     if len(state.open_trades(market, timeframe)) >= MAX_OPEN_TRADES:
         log.info("%s %smin skipped: MAX_OPEN_TRADES (%s) reached", market, timeframe, MAX_OPEN_TRADES)
-        return
-
-    try:
-        inst = _instrument(market, s["signal"], spot, now)
-    except Exception as e:
-        log.error("%s %smin entry skipped: %s", market, timeframe, e)
         return
 
     if market == "NIFTY":
