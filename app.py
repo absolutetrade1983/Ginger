@@ -203,6 +203,14 @@ def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, tr
 
         st.markdown(f"Trend: **{trend_txt}** · Signal: **{sig}**")
 
+        if market == "NIFTY" and opt.get("strike") is not None:
+            st.markdown(
+                f"Strike: **{opt['strike']} {opt.get('option_type', '')}** · "
+                f"Symbol: `{opt.get('symbol', '—')}`"
+            )
+        elif market == "NIFTY" and opt.get("error"):
+            st.caption(f"Option leg: {opt['error']}")
+
         if market == "NIFTY":
             if oi.get("available"):
                 st.markdown(" · ".join([
