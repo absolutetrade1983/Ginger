@@ -1,3 +1,4 @@
+import concurrent.futures as cf
 from datetime import datetime
 
 import streamlit as st
@@ -13,6 +14,9 @@ state.init_db()
 MARKET_LABELS = {"NIFTY": "Nifty (options)", "CRUDEOIL": "Crude Oil MCX (spot)"}
 TIMEFRAMES = [("5 min", "5"), ("15 min", "15"), ("30 min", "30")]
 TREND_LABELS = {1: "Up", -1: "Down", 0: "Sideways"}
+PEEK_TIMEOUT = 25  # seconds; isse zyada der lage to card par message dikhega
+
+_EXECUTOR = cf.ThreadPoolExecutor(max_workers=12)
 
 tab_signal, tab_login, tab_stocks = st.tabs(["Signal", "Login", "Stocks"])
 
@@ -93,4 +97,153 @@ def _trade_created_at(trade: dict) -> str:
 
 
 def trades_view(market: str) -> None:
-    trades = state.trades_for_
+    trades = state.trades_for_day(market, datetime.now(IST).date())
+    if not trades:
+        st.write("Aaj abhi koi trade nahi")
+        return
+
+    closed_net = 0.0
+    open_gross = 0.0
+    rows = []
+    for t in trades:
+        if t["status"] == "closed":
+            closed_net += t["net_pnl"] or 0
+        elif t.get("last_price"):
+            open_gross += levels.trade_pnl(
+                t["position"], t["entry_price"], t["last_price"], t["lot_size"], t["lots"], 0
+            )["gross"]
+        rows.append({
+            "ID": t["id"],
+            "Created At": _trade_created_at(t),
+            "Signal": t["signal"],
+            "Symbol": t["symbol"],
+            "Entry": round(t["entry_price"], 2),
+            "SL": t["sl"],
+            "TF": t.get("timeframe", "5"),
+            "Target": t["target"],
+            "Last": t.get("last_price"),
+            "Status": t["status"],
+            "Exit": t["exit_price"],
+            "Reason": t["exit_reason"],
+            "Net P&L": t["net_pnl"],
+            "R": t["r_multiple"],
+        })
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Closed net P&L", f"₹{closed_net:,.0f}")
+    c2.metric("Open P&L (gross)", f"₹{open_gross:,.0f}")
+    c3.metric("Open trades", sum(1 for t in trades if t["status"] == "open"))
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.caption(f"Costs estimate: ₹{COST_PER_ORDER:.0f} per order")
+
+
+def _trade_for_candle(trades: list, candle: str | None, tf: str) -> dict | None:
+    if not candle:
+        return None
+    for t in trades:
+        if t.get("timeframe") == tf and t.get("signal_candle") == candle:
+            return t
+    return None
+
+
+def _render_horizontal_card(market: str, tf_label: str, tf_val: str, v: dict, trades: list) -> None:
+    s = v["setup"]
+    sig = s["signal"]
+    trend_txt = TREND_LABELS.get(s["trend"], str(s["trend"]))
+    candle_raw = s.get("signal_candle")
+    candle_txt = _fmt_ts(candle_raw) or "—"
+    trade = _trade_for_candle(trades, candle_raw, tf_val)
+
+    opt = v.get("option") or {}
+    oi = v.get("oi") or {}
+
+    with st.container(border=True):
+        if trade:
+            if market == "NIFTY":
+                strike = opt.get("strike")
+                opt_type = opt.get("option_type", "")
+                title = f"{sig} {strike} {opt_type}".strip() if strike is not None else f"{sig} {opt_type}".strip()
+            else:
+                title = f"{sig} {MARKET_LABELS.get(market, market)}"
+            st.markdown(f":red[**⚡ {title} @ ₹{_fmt_num(trade.get('entry_price'))}**]")
+
+            levels_line = [
+                f"SL: **₹{_fmt_num(trade.get('sl'))}**",
+                f"Target: **₹{_fmt_num(trade.get('target'))}**",
+                f"Status: **{trade.get('status')}**",
+            ]
+            if trade.get("status") == "closed":
+                levels_line.append(f"Exit: **₹{_fmt_num(trade.get('exit_price'))}** ({trade.get('exit_reason')})")
+            st.markdown(" · ".join(levels_line))
+        else:
+            st.markdown(f"**{MARKET_LABELS.get(market, market)} — {sig}**")
+
+        st.markdown(f"Trend: **{trend_txt}** · Signal: **{sig}**")
+
+        if market == "NIFTY":
+            if oi.get("available"):
+                st.markdown(" · ".join([
+                    f"PCR: **{_fmt_num(oi.get('pcr'), 2)}**",
+                    f"CE OI: **{_fmt_oi(oi.get('total_ce_oi'))}**",
+                    f"PE OI: **{_fmt_oi(oi.get('total_pe_oi'))}**",
+                    f"Bias: **{oi.get('bias')}**",
+                ]))
+            else:
+                st.caption(f"OI: unavailable ({oi.get('reason') or 'no data'})")
+
+        if trade:
+            st.caption(f"Entry: {_trade_created_at(trade)} | Timeframe: {tf_label} | Candle: {candle_txt}")
+        else:
+            st.caption(f"Is candle ka trade nahi khula | Timeframe: {tf_label} | Candle: {candle_txt}")
+
+
+def _peek_with_timeout(market: str, tf_val: str) -> dict:
+    fut = _EXECUTOR.submit(signal_engine.peek, market, timeframe=tf_val)
+    return fut.result(timeout=PEEK_TIMEOUT)
+
+
+@st.fragment(run_every=30)
+def live(market: str) -> None:
+    st.caption(f"Last refresh: {datetime.now(IST).strftime('%H:%M:%S')} IST")
+
+    if market == "CRUDEOIL" and not fyers.is_logged_in():
+        st.warning("Crude ke liye pehle Fyers login karein (Login tab).")
+        return
+    if market == "NIFTY" and not fyers.is_logged_in():
+        st.warning("Nifty premium ke liye pehle Fyers login karein (Login tab).")
+        return
+
+    trades_today = state.trades_for_day(market, datetime.now(IST).date())
+    for tf_label, tf_val in TIMEFRAMES:
+        st.subheader(f"Time Frame {tf_label} Signal")
+        try:
+            v = _peek_with_timeout(market, tf_val)
+            _render_horizontal_card(market, tf_label, tf_val, v, trades_today)
+        except cf.TimeoutError:
+            st.warning(
+                f"{tf_label}: {PEEK_TIMEOUT} second mein data nahi aaya. "
+                "Fyers ya candle source slow hai ya atka hua hai. 30 second mein auto retry hoga."
+            )
+        except Exception as e:
+            st.error(f"{tf_label}: {type(e).__name__}: {e}")
+
+    st.divider()
+    trades_view(market)
+    st.caption("Har 30 second mein refresh. Trades background monitor kholta aur band karta hai.")
+
+
+with tab_signal:
+    market = st.radio("Market", list(MARKETS), format_func=lambda m: MARKET_LABELS[m], horizontal=True)
+    live(market)
+
+# ---------- STOCKS ----------
+with tab_stocks:
+    q = st.text_input("Stock/symbol search (jaise RELIANCE)")
+    if st.button("Search"):
+        if not auth.is_logged_in():
+            st.warning("Pehle Angel One login karein.")
+        elif q:
+            try:
+                st.dataframe(stocks.search(q))
+            except Exception as e:
+                st.error(str(e))
