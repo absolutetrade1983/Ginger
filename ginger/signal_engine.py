@@ -483,6 +483,15 @@ def _maybe_open(market: str, timeframe: str, s: dict, spot: float, now: datetime
         )
         return
 
+    if market != "NIFTY" and s.get("entry_ref") is not None:
+        # Crude (spot): entry candle ki locked price par trade khule, live price par nahi,
+        # taaki entry, SL aur target refresh par na badlen.
+        inst["entry"] = float(s["entry_ref"])
+        lv = levels.spot_levels(inst["position"], inst["entry"], s["sl"])
+        if not lv:
+            log.warning("%s %smin skipped: locked entry par levels invalid", market, timeframe)
+            return
+
     m = MARKETS[market]
     state.add_trade({
         "market": market,
