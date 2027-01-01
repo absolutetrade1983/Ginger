@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -80,8 +81,67 @@ def _client():
     )
 
 
+# Candle cache: Fyers ki daily request limit (Standard plan: 5,000/day) bachane ke liye.
+# Monitor.py aur app.py alag processes hain, isliye cache file par hai (data/candle_cache.json).
+# Ek candle ka data sirf candle close hone par badalta hai, isliye har (symbol, resolution, days)
+# ke liye har candle period mein sirf ek baar fetch karte hain.
+_CANDLE_CACHE_FILE = Path("data/candle_cache.json")
+_CANDLE_CACHE_GRACE_SECONDS = 20  # candle close ke baad Fyers ko data publish karne ka samay
+
+
+def _bucket_start(dt: datetime, minutes: int) -> datetime:
+    minute_of_day = dt.hour * 60 + dt.minute
+    start = minute_of_day - minute_of_day % minutes
+    return dt.replace(hour=start // 60, minute=start % 60, second=0, microsecond=0)
+
+
+def _cache_fresh(fetched_at: datetime, now: datetime, minutes: int) -> bool:
+    """Cached data tab tak valid hai jab tak usi candle period mein hain aur fetch grace ke baad hua tha."""
+    bucket = _bucket_start(now, minutes)
+    return (
+        _bucket_start(fetched_at, minutes) == bucket
+        and fetched_at >= bucket + timedelta(seconds=_CANDLE_CACHE_GRACE_SECONDS)
+    )
+
+
+def _load_candle_cache() -> dict:
+    try:
+        return json.loads(_CANDLE_CACHE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_candle_cache(cache: dict) -> None:
+    try:
+        _CANDLE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _CANDLE_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, _CANDLE_CACHE_FILE)  # atomic: dusre process ko adhura file na mile
+    except Exception:
+        pass  # cache fail hone par bhi app chalna chahiye
+
+
+def _rows_to_df(rows: list) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=["epoch", "open", "high", "low", "close", "volume"])
+    df["datetime"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
+    return df.drop(columns=["epoch"])
+
+
 def fetch_crude_candles(symbol: str, days: int = 5, resolution: str = "5") -> pd.DataFrame:
     now = datetime.now(IST)
+    key = f"{symbol}|{resolution}|{days}"
+    minutes = int(resolution) if str(resolution).isdigit() else None
+
+    if minutes:
+        entry = _load_candle_cache().get(key)
+        if entry:
+            try:
+                fetched_at = datetime.fromisoformat(entry["fetched_at"]).astimezone(IST)
+                if _cache_fresh(fetched_at, now, minutes):
+                    return _rows_to_df(entry["candles"])
+            except Exception:
+                pass
+
     data = {
         "symbol": symbol,
         "resolution": resolution,
@@ -96,9 +156,13 @@ def fetch_crude_candles(symbol: str, days: int = 5, resolution: str = "5") -> pd
     candles = r.get("candles") or []
     if not candles:
         raise RuntimeError(f"Fyers ne {symbol} ke liye empty candles bheje")
-    df = pd.DataFrame(candles, columns=["epoch", "open", "high", "low", "close", "volume"])
-    df["datetime"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
-    return df.drop(columns=["epoch"])
+
+    if minutes:
+        cache = _load_candle_cache()
+        cache[key] = {"fetched_at": now.isoformat(), "candles": candles}
+        _save_candle_cache(cache)
+
+    return _rows_to_df(candles)
 
 
 def ltp(symbol: str) -> float:
